@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AssemblyName>ComicAgain.Core</AssemblyName>
+    <RootNamespace>ComicAgain</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\ComicAgain\Domain\**\*.cs" Link="Domain\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="..\ComicAgain\Rendering\*.cs"
+             Exclude="..\ComicAgain\Rendering\WpfBitmapAdapter.cs"
+             Link="Rendering\%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>
