@@ -11,6 +11,8 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
     private PageRenderService? _renderer;
     private IPagedDocument? _document;
     private CancellationTokenSource _renderCancellation = new();
+    private CancellationTokenSource? _metadataWarmupCancellation;
+    private Task _metadataWarmupTask = Task.CompletedTask;
     private ReaderMode _readerMode = ReaderMode.DoublePage;
     private FitMode _fitMode = FitMode.FitPage;
     private bool _rightToLeft = true;
@@ -139,6 +141,7 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
             var nextRenderer = new PageRenderService(nextDocument);
 
             CancelPendingRenders();
+            await StopMetadataWarmupAsync();
             if (_renderer is not null)
             {
                 await _renderer.DisposeAsync();
@@ -149,6 +152,7 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
             CurrentPage = 0;
             Title = $"{Path.GetFileNameWithoutExtension(filePath)} — ComicAgain";
             RebuildSpread();
+            StartMetadataWarmup(nextDocument);
             RaisePropertyChanged(nameof(HasDocument));
             StatusText = $"已载入 {PageCount} 页";
         }
@@ -256,6 +260,7 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
     public void Dispose()
     {
         CancelPendingRenders();
+        StopMetadataWarmupAsync().GetAwaiter().GetResult();
         _renderCancellation.Dispose();
         _renderer?.Dispose();
         _loadGate.Dispose();
@@ -274,7 +279,47 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
         CurrentPage = spread.AnchorPage;
         foreach (var pageIndex in spread.VisualPages)
         {
-            VisiblePages.Add(new PageSlotViewModel(pageIndex, _document.Snapshot.Pages[pageIndex].Size));
+            VisiblePages.Add(new PageSlotViewModel(pageIndex, _document.GetPageSize(pageIndex)));
+        }
+    }
+
+    private void StartMetadataWarmup(IPagedDocument document)
+    {
+        _metadataWarmupCancellation = new CancellationTokenSource();
+        var cancellationToken = _metadataWarmupCancellation.Token;
+        _metadataWarmupTask = WarmMetadataAfterFirstPaintAsync(document, cancellationToken);
+    }
+
+    private static async Task WarmMetadataAfterFirstPaintAsync(
+        IPagedDocument document,
+        CancellationToken cancellationToken)
+    {
+        // Give the initial layout and cover render an uncontested head start.
+        await Task.Delay(250, cancellationToken).ConfigureAwait(false);
+        await document.WarmPageMetadataAsync(1, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task StopMetadataWarmupAsync()
+    {
+        var cancellation = _metadataWarmupCancellation;
+        if (cancellation is null)
+        {
+            return;
+        }
+
+        cancellation.Cancel();
+        try
+        {
+            await _metadataWarmupTask.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            cancellation.Dispose();
+            _metadataWarmupCancellation = null;
+            _metadataWarmupTask = Task.CompletedTask;
         }
     }
 
