@@ -191,6 +191,17 @@ public partial class MainWindow : Window
         FinishSlideAnimation();
         var outgoingPages = _viewModel.VisiblePages.ToArray();
         var previousPage = _viewModel.CurrentPage;
+
+        // Freeze what the user is currently seeing before changing
+        // VisiblePages. Rebuilding a spread can briefly recenter the bound
+        // CurrentPages control (especially when switching between a single
+        // cover and a two-page spread). If it is still visible, that layout
+        // pass looks like a small jump immediately before the real animation.
+        OutgoingPages.ItemsSource = outgoingPages;
+        OutgoingPages.Opacity = 1;
+        OutgoingPages.Visibility = Visibility.Visible;
+        CurrentPages.Opacity = 0;
+
         if (next)
         {
             _viewModel.GoNext();
@@ -202,13 +213,10 @@ public partial class MainWindow : Window
 
         if (_viewModel.CurrentPage == previousPage)
         {
+            FinishSlideAnimation();
             return;
         }
 
-        OutgoingPages.ItemsSource = outgoingPages;
-        OutgoingPages.Visibility = Visibility.Visible;
-        OutgoingPages.Opacity = 1;
-        CurrentPages.Opacity = 0;
         _pendingSlideForward = next;
         SyncSlider();
         ScheduleLayout();

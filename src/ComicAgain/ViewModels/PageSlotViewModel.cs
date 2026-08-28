@@ -6,8 +6,12 @@ namespace ComicAgain.ViewModels;
 public sealed class PageSlotViewModel : ObservableObject
 {
     private BitmapSource? _image;
-    private double _displayWidth = 480;
-    private double _displayHeight = 680;
+    // A newly-created spread is measured before MainWindow's debounced layout
+    // pass supplies its fitted size. Large placeholder dimensions here can
+    // briefly overflow the ScrollViewer, make its vertical scrollbar appear,
+    // and shift the centered page horizontally just before navigation.
+    private double _displayWidth;
+    private double _displayHeight;
 
     public PageSlotViewModel(int pageIndex, PageSize pageSize)
     {
