@@ -18,6 +18,8 @@ public partial class MainWindow : Window
     private bool? _pendingSlideForward;
     private int _animationVersion;
     private int _layoutRequestVersion;
+    private bool _layoutPassRunning;
+    private bool _initialPreviewPending;
 
     public MainWindow()
     {
@@ -29,18 +31,7 @@ public partial class MainWindow : Window
         _layoutDebounce.Tick += async (_, _) =>
         {
             _layoutDebounce.Stop();
-            var passVersion = _layoutRequestVersion;
-            await ApplyLayoutAndRenderAsync();
-            if (passVersion != _layoutRequestVersion)
-            {
-                return;
-            }
-
-            if (_pendingSlideForward is { } forward)
-            {
-                _pendingSlideForward = null;
-                StartSlideAnimation(forward);
-            }
+            await ProcessLayoutRequestsAsync();
         };
 
         Loaded += async (_, _) =>
@@ -66,7 +57,11 @@ public partial class MainWindow : Window
             await _viewModel.OpenAsync(filePath);
             EmptyState.Visibility = Visibility.Collapsed;
             SyncSlider();
-            ScheduleLayout();
+            _initialPreviewPending = true;
+            _layoutRequestVersion++;
+            _layoutDebounce.Stop();
+            await Dispatcher.Yield(DispatcherPriority.Loaded);
+            await ProcessLayoutRequestsAsync();
         }
         catch (Exception exception)
         {
@@ -74,7 +69,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task ApplyLayoutAndRenderAsync()
+    private async Task ApplyLayoutAndRenderAsync(int? maximumRenderWidth = null)
     {
         if (!_viewModel.HasDocument || _viewModel.VisiblePages.Count == 0)
         {
@@ -114,7 +109,10 @@ public partial class MainWindow : Window
             var width = Math.Max(128, height * page.PageSize.AspectRatio);
             page.DisplayHeight = height;
             page.DisplayWidth = width;
-            renderWidths[page] = (int)Math.Ceiling(width * dpi);
+            var pixelWidth = (int)Math.Ceiling(width * dpi);
+            renderWidths[page] = maximumRenderWidth is { } maximum
+                ? Math.Min(pixelWidth, maximum)
+                : pixelWidth;
         }
 
         try
@@ -139,8 +137,48 @@ public partial class MainWindow : Window
         }
 
         _layoutRequestVersion++;
+        QueueLayoutPass();
+    }
+
+    private void QueueLayoutPass()
+    {
         _layoutDebounce.Stop();
         _layoutDebounce.Start();
+    }
+
+    private async Task ProcessLayoutRequestsAsync()
+    {
+        if (_layoutPassRunning)
+        {
+            return;
+        }
+
+        _layoutPassRunning = true;
+        var passVersion = _layoutRequestVersion;
+        var isInitialPreview = _initialPreviewPending;
+        _initialPreviewPending = false;
+        try
+        {
+            // A small first bitmap reaches the compositor quickly. The next coalesced pass
+            // upgrades it to the exact monitor DPI and replaces the same page slot image.
+            await ApplyLayoutAndRenderAsync(isInitialPreview ? 768 : null);
+        }
+        finally
+        {
+            _layoutPassRunning = false;
+        }
+
+        if (isInitialPreview || passVersion != _layoutRequestVersion)
+        {
+            QueueLayoutPass();
+            return;
+        }
+
+        if (_pendingSlideForward is { } forward)
+        {
+            _pendingSlideForward = null;
+            StartSlideAnimation(forward);
+        }
     }
 
     private void Navigate(bool next)
