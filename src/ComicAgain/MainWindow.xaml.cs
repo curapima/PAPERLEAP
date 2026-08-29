@@ -20,6 +20,14 @@ public partial class MainWindow : Window
     private int _layoutRequestVersion;
     private bool _layoutPassRunning;
     private bool _initialPreviewPending;
+    private bool _isFullScreen;
+    private WindowStyle _windowStyleBeforeFullScreen;
+    private ResizeMode _resizeModeBeforeFullScreen;
+    private WindowState _windowStateBeforeFullScreen;
+    private GridLength _toolbarHeightBeforeFullScreen;
+    private GridLength _statusHeightBeforeFullScreen;
+    private bool _isReaderChromeVisible;
+    private int _readerChromeAnimationVersion;
 
     public MainWindow()
     {
@@ -179,6 +187,7 @@ public partial class MainWindow : Window
             _pendingSlideForward = null;
             StartSlideAnimation(forward);
         }
+
     }
 
     private void Navigate(bool next)
@@ -292,7 +301,9 @@ public partial class MainWindow : Window
     private void SyncSlider()
     {
         _updatingSlider = true;
-        PageSlider.Value = _viewModel.PageCount == 0 ? 1 : _viewModel.CurrentPage + 1;
+        var value = _viewModel.PageCount == 0 ? 1 : _viewModel.CurrentPage + 1;
+        PageSlider.Value = value;
+        OverlayPageSlider.Value = value;
         _updatingSlider = false;
     }
 
@@ -353,9 +364,123 @@ public partial class MainWindow : Window
 
     private void ZoomInButton_Click(object sender, RoutedEventArgs e) => ChangeZoom(1.15);
 
-    private void NextButton_Click(object sender, RoutedEventArgs e) => Navigate(next: true);
+    private void FullScreenButton_Click(object sender, RoutedEventArgs e) => ToggleFullScreen();
 
-    private void PreviousButton_Click(object sender, RoutedEventArgs e) => Navigate(next: false);
+    private void ToggleFullScreen()
+    {
+        if (!_isFullScreen)
+        {
+            _windowStyleBeforeFullScreen = WindowStyle;
+            _resizeModeBeforeFullScreen = ResizeMode;
+            _windowStateBeforeFullScreen = WindowState;
+            _toolbarHeightBeforeFullScreen = ToolbarRow.Height;
+            _statusHeightBeforeFullScreen = StatusRow.Height;
+
+            WindowState = WindowState.Normal;
+            WindowStyle = WindowStyle.None;
+            ResizeMode = ResizeMode.NoResize;
+            ToolbarRow.Height = new GridLength(0);
+            StatusRow.Height = new GridLength(0);
+            WindowState = WindowState.Maximized;
+            _isFullScreen = true;
+            SetReaderChromeVisible(false, immediate: true);
+            return;
+        }
+
+        SetReaderChromeVisible(false, immediate: true);
+        WindowState = WindowState.Normal;
+        WindowStyle = _windowStyleBeforeFullScreen;
+        ResizeMode = _resizeModeBeforeFullScreen;
+        ToolbarRow.Height = _toolbarHeightBeforeFullScreen;
+        StatusRow.Height = _statusHeightBeforeFullScreen;
+        WindowState = _windowStateBeforeFullScreen;
+        _isFullScreen = false;
+    }
+
+    private void ReaderSurface_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (!_isFullScreen || !_viewModel.HasDocument || FullscreenProgressPanel.IsMouseOver)
+        {
+            return;
+        }
+
+        SetReaderChromeVisible(!_isReaderChromeVisible);
+        e.Handled = true;
+    }
+
+    private void SetReaderChromeVisible(bool visible, bool immediate = false)
+    {
+        _isReaderChromeVisible = visible;
+        var version = ++_readerChromeAnimationVersion;
+
+        ReaderChromeDim.BeginAnimation(OpacityProperty, null);
+        FullscreenProgressPanel.BeginAnimation(OpacityProperty, null);
+        FullscreenProgressTransform.BeginAnimation(TranslateTransform.YProperty, null);
+
+        if (immediate)
+        {
+            ReaderChromeDim.Opacity = 0;
+            FullscreenProgressPanel.Opacity = 0;
+            FullscreenProgressTransform.Y = 86;
+            FullscreenProgressPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        if (visible)
+        {
+            FullscreenProgressPanel.Visibility = Visibility.Visible;
+            ReaderChromeDim.Opacity = 1;
+            FullscreenProgressPanel.Opacity = 1;
+            FullscreenProgressTransform.Y = 0;
+
+            var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180))
+            {
+                EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
+                FillBehavior = FillBehavior.Stop
+            };
+            var rise = new DoubleAnimation(86, 0, TimeSpan.FromMilliseconds(280))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                FillBehavior = FillBehavior.Stop
+            };
+
+            ReaderChromeDim.BeginAnimation(OpacityProperty, fade);
+            FullscreenProgressPanel.BeginAnimation(OpacityProperty, fade);
+            FullscreenProgressTransform.BeginAnimation(TranslateTransform.YProperty, rise);
+            return;
+        }
+
+        ReaderChromeDim.Opacity = 0;
+        FullscreenProgressPanel.Opacity = 0;
+        FullscreenProgressTransform.Y = 86;
+
+        var dimOut = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(170))
+        {
+            EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseIn },
+            FillBehavior = FillBehavior.Stop
+        };
+        var panelOut = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(190))
+        {
+            EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseIn },
+            FillBehavior = FillBehavior.Stop
+        };
+        var drop = new DoubleAnimation(0, 86, TimeSpan.FromMilliseconds(220))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn },
+            FillBehavior = FillBehavior.Stop
+        };
+        drop.Completed += (_, _) =>
+        {
+            if (version == _readerChromeAnimationVersion && !_isReaderChromeVisible)
+            {
+                FullscreenProgressPanel.Visibility = Visibility.Collapsed;
+            }
+        };
+
+        ReaderChromeDim.BeginAnimation(OpacityProperty, dimOut);
+        FullscreenProgressPanel.BeginAnimation(OpacityProperty, panelOut);
+        FullscreenProgressTransform.BeginAnimation(TranslateTransform.YProperty, drop);
+    }
 
     private void PageSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
@@ -370,6 +495,20 @@ public partial class MainWindow : Window
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.F11)
+        {
+            ToggleFullScreen();
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == Key.Escape && _isFullScreen)
+        {
+            ToggleFullScreen();
+            e.Handled = true;
+            return;
+        }
+
         switch (e.Key)
         {
             case Key.Left:

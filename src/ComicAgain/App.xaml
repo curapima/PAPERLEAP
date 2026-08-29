@@ -7,9 +7,10 @@
     <SolidColorBrush x:Key="AppBackground" Color="#F5F6F8" />
     <SolidColorBrush x:Key="PanelBackground" Color="#FBFBFC" />
     <SolidColorBrush x:Key="ReaderBackground" Color="#FFFFFF" />
-    <SolidColorBrush x:Key="ControlBackground" Color="#F1F3F5" />
-    <SolidColorBrush x:Key="ControlHover" Color="#E9ECF0" />
-    <SolidColorBrush x:Key="SubtleBorder" Color="#E2E5E9" />
+    <SolidColorBrush x:Key="ControlBackground" Color="#F3F5F7" />
+    <SolidColorBrush x:Key="ControlHover" Color="#F0F2F5" />
+    <SolidColorBrush x:Key="ControlPressed" Color="#E8EBEF" />
+    <SolidColorBrush x:Key="SubtleBorder" Color="#DDE1E7" />
     <SolidColorBrush x:Key="PrimaryText" Color="#20242A" />
     <SolidColorBrush x:Key="SecondaryText" Color="#747B86" />
     <SolidColorBrush x:Key="Accent" Color="#E85D3F" />
@@ -23,12 +24,14 @@
 
     <Style x:Key="ToolbarButton" TargetType="Button">
       <Setter Property="Foreground" Value="{StaticResource PrimaryText}" />
-      <Setter Property="Background" Value="Transparent" />
-      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="Background" Value="White" />
+      <Setter Property="BorderBrush" Value="{StaticResource SubtleBorder}" />
       <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="Padding" Value="12,8" />
-      <Setter Property="Margin" Value="2,0" />
+      <Setter Property="Padding" Value="12,7" />
+      <Setter Property="Margin" Value="3,0" />
       <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FontWeight" Value="Normal" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
       <Setter Property="VerticalContentAlignment" Value="Center" />
       <Setter Property="Template">
         <Setter.Value>
@@ -48,7 +51,7 @@
                 <Setter TargetName="ButtonBorder" Property="Background" Value="{StaticResource ControlHover}" />
               </Trigger>
               <Trigger Property="IsPressed" Value="True">
-                <Setter TargetName="ButtonBorder" Property="Opacity" Value="0.72" />
+                <Setter TargetName="ButtonBorder" Property="Background" Value="{StaticResource ControlPressed}" />
               </Trigger>
               <Trigger Property="IsEnabled" Value="False">
                 <Setter Property="Opacity" Value="0.42" />
@@ -60,28 +63,119 @@
     </Style>
 
     <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource ToolbarButton}">
-      <Setter Property="Foreground" Value="White" />
-      <Setter Property="Background" Value="{StaticResource Accent}" />
-      <Setter Property="BorderBrush" Value="{StaticResource Accent}" />
-      <Setter Property="Padding" Value="15,9" />
+      <Setter Property="Foreground" Value="{StaticResource PrimaryText}" />
+      <Setter Property="Background" Value="White" />
+      <Setter Property="BorderBrush" Value="#D5DAE1" />
+      <Setter Property="Padding" Value="14,8" />
       <Setter Property="FontWeight" Value="SemiBold" />
-      <Style.Triggers>
-        <Trigger Property="IsMouseOver" Value="True">
-          <Setter Property="Background" Value="{StaticResource AccentHover}" />
-        </Trigger>
-      </Style.Triggers>
     </Style>
 
     <Style TargetType="Button" BasedOn="{StaticResource ToolbarButton}" />
 
     <Style TargetType="ComboBox">
       <Setter Property="Foreground" Value="{StaticResource PrimaryText}" />
-      <Setter Property="Background" Value="{StaticResource ControlBackground}" />
+      <Setter Property="Background" Value="White" />
       <Setter Property="BorderBrush" Value="{StaticResource SubtleBorder}" />
       <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="Padding" Value="9,6" />
+      <Setter Property="Padding" Value="10,6" />
       <Setter Property="Margin" Value="3,0" />
       <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ComboBox">
+            <Grid>
+              <ToggleButton x:Name="DropDownButton"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            Focusable="False"
+                            ClickMode="Press"
+                            IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                <ToggleButton.Template>
+                  <ControlTemplate TargetType="ToggleButton">
+                    <Border x:Name="ComboBorder"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="8">
+                      <Grid Margin="10,0,9,0">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="*" />
+                          <ColumnDefinition Width="18" />
+                        </Grid.ColumnDefinitions>
+                        <ContentPresenter VerticalAlignment="Center"
+                                          HorizontalAlignment="Left"
+                                          Content="{Binding SelectionBoxItem, RelativeSource={RelativeSource AncestorType=ComboBox}}"
+                                          ContentTemplate="{Binding SelectionBoxItemTemplate, RelativeSource={RelativeSource AncestorType=ComboBox}}" />
+                        <Path Grid.Column="1" Width="8" Height="5"
+                              HorizontalAlignment="Right" VerticalAlignment="Center"
+                              Data="M 0 0 L 4 4 L 8 0"
+                              Stroke="#747B86" StrokeThickness="1.4"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                      </Grid>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                      <Trigger Property="IsMouseOver" Value="True">
+                        <Setter TargetName="ComboBorder" Property="Background" Value="{StaticResource ControlHover}" />
+                      </Trigger>
+                      <Trigger Property="IsPressed" Value="True">
+                        <Setter TargetName="ComboBorder" Property="Background" Value="{StaticResource ControlPressed}" />
+                      </Trigger>
+                    </ControlTemplate.Triggers>
+                  </ControlTemplate>
+                </ToggleButton.Template>
+              </ToggleButton>
+              <Popup x:Name="PART_Popup"
+                     Placement="Bottom"
+                     AllowsTransparency="True"
+                     Focusable="False"
+                     PopupAnimation="Fade"
+                     IsOpen="{TemplateBinding IsDropDownOpen}">
+                <Border Margin="0,5,0,0" Padding="4"
+                        MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=ComboBox}}"
+                        Background="White" BorderBrush="{StaticResource SubtleBorder}"
+                        BorderThickness="1" CornerRadius="8">
+                  <ScrollViewer CanContentScroll="True">
+                    <ItemsPresenter />
+                  </ScrollViewer>
+                </Border>
+              </Popup>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Opacity" Value="0.42" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style TargetType="ComboBoxItem">
+      <Setter Property="Foreground" Value="{StaticResource PrimaryText}" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Padding" Value="9,7" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ComboBoxItem">
+            <Border x:Name="ItemBorder" Padding="{TemplateBinding Padding}"
+                    Background="{TemplateBinding Background}" CornerRadius="6">
+              <ContentPresenter />
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsHighlighted" Value="True">
+                <Setter TargetName="ItemBorder" Property="Background" Value="{StaticResource ControlHover}" />
+              </Trigger>
+              <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="ItemBorder" Property="Background" Value="{StaticResource ControlPressed}" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
     </Style>
 
     <Style TargetType="CheckBox">
