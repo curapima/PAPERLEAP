@@ -5,3 +5,8 @@ obj/
 *.suo
 artifacts/
 TestResults/
+.env
+.env.*
+*.pfx
+*.p12
+*.key

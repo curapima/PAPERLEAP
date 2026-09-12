@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>PAPERLEAP.Images</AssemblyName>
+    <RootNamespace>PAPERLEAP</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\PAPERLEAP.Core\PAPERLEAP.Core.csproj" />
+    <PackageReference Include="SharpCompress" Version="0.50.4" />
+    <PackageReference Include="SixLabors.ImageSharp" Version="3.1.12" />
+    <ProjectReference Include="..\PAPERLEAP.Online\PAPERLEAP.Online.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,8 @@
+namespace PAPERLEAP.Domain;
+
+public enum FitMode
+{
+    FitPage,
+    FitWidth,
+    ActualSize
+}

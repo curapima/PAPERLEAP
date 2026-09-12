@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>PAPERLEAP.CopyManga.Source</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup><ProjectReference Include="../PAPERLEAP.Online/PAPERLEAP.Online.csproj" /></ItemGroup>
+</Project>

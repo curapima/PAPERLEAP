@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AssemblyName>PAPERLEAP.Pdfium</AssemblyName>
+    <RootNamespace>PAPERLEAP</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\PAPERLEAP\Rendering\Pdfium\**\*.cs"
+             Link="Rendering\Pdfium\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\PAPERLEAP.Core\PAPERLEAP.Core.csproj" />
+    <PackageReference Include="PDFiumCore" Version="153.0.7999" />
+  </ItemGroup>
+</Project>
