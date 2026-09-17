@@ -45,6 +45,24 @@ public sealed class UserDataMigrationTests : IDisposable
     }
 
     [Fact]
+    public void ValidCacheImportsEvenAfterEarlierMigrationWithoutOverwritingOrDeletingLegacyFiles()
+    {
+        var key = new string('A', 64) + ".image";
+        var existing = new string('B', 64) + ".image";
+        Write("PAPERLEAP/.legacy-import-complete", "done");
+        Write("ComicAgain/online-cache/" + key, "image");
+        Write("ComicAgain/online-cache/" + existing, "old");
+        Write("PAPERLEAP/online-cache/" + existing, "new");
+        UserDataMigration.Migrate(_root);
+        Assert.Equal("image", Read("PAPERLEAP/online-cache/" + key));
+        Assert.Equal("image", Read("ComicAgain/online-cache/" + key));
+        Assert.Equal("new", Read("PAPERLEAP/online-cache/" + existing));
+        File.Delete(Path.Combine(_root, "PAPERLEAP/online-cache/" + key));
+        UserDataMigration.Migrate(_root);
+        Assert.False(File.Exists(Path.Combine(_root, "PAPERLEAP/online-cache/" + key)));
+    }
+
+    [Fact]
     public void Migration_WithoutLegacyDirectoryDoesNotCreateData()
     {
         UserDataMigration.Migrate(_root);

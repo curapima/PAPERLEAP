@@ -27,6 +27,9 @@ public sealed class ReadingHistoryStore
 
     public LocalReadingProgress? Find(string path) => _entries.GetValueOrDefault(System.IO.Path.GetFullPath(path));
 
+    public IReadOnlyList<LocalReadingProgress> RecentBooks => _entries.Values
+        .OrderByDescending(entry => entry.UpdatedAt).ToArray();
+
     public string? LatestBook(IEnumerable<string> paths) => paths
         .Select(Find).Where(entry => entry is not null)
         .OrderByDescending(entry => entry!.UpdatedAt).FirstOrDefault()?.Path;

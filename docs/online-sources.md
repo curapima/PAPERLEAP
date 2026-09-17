@@ -9,15 +9,16 @@ PAPERLEAP 通过 `IComicSource` 获取在线书目、章节和图片描述，由
 - `PAPERLEAP.Images/OnlineComicDocument.cs`：章节按需渲染，JPEG/PNG/WebP 等解码采用 ImageSharp 3.1.12。依赖许可证见 [SixLabors Split License](https://github.com/SixLabors/ImageSharp/blob/v3.1.12/LICENSE)。
 - `PAPERLEAP.Sources.CopyManga`：独立 `PAPERLEAP.CopyManga.Source.dll`，源 ID `copymanga`。默认 API 为 `https://mapi.hotmangasd.com/api/v3/`，支持热门、搜索、全部目录分组及 500 条一页的目录续取，按源提供的章节序号排序，正文保留接口图片顺序。
 - `PAPERLEAP.Sources.Zaimanhua`：独立 `PAPERLEAP.Zaimanhua.Source.dll`，源 ID `zaimanhua`。默认 API 为 `https://m.zaimanhua.com/api/app/v1/`，分别适配热门 `comicList/totalNum` 和搜索 `list/total`，保留全部章节分组，按 `chapter_order` 排序。`canRead=false` 显示权限提示，不作为空白章节打开。
+- `PAPERLEAP.Sources.Web`：独立 `PAPERLEAP.Web.Source.dll`，包含包子漫画、漫画柜、MangaBZ、漫画人、DM5、CCC、MangaDex，以及尚不可用的漫画堆兼容入口。具体线路、限制与测试见 [新增图源说明](additional-sources.md)。
 - `PAPERLEAP/Online`：搜索、分页、封面、章节分组、章节连续阅读。每个前台/预加载文档拥有独立状态，共用下载缓存实例。
 
-Komiic 提供游客阅读；拷贝和再漫画支持手动填写可选 Authorization 令牌。本地书架及跨启动阅读进度已经实现，见 [在线书架设计](online-bookshelf.md)；自动网页登录、原站收藏同步、整章离线下载管理尚未实现。访问原站不会把浏览器登录状态自动导入 PAPERLEAP。
+Komiic 提供游客阅读、邮箱密码登录及实时额度查询；拷贝和再漫画支持手动填写可选 Authorization 令牌。本地书架、跨启动进度、整章/分组离线下载和暂停续传已经实现，见 [在线书架设计](online-bookshelf.md) 与 [缓存与账号](online-cache.md)。访问原站不会把浏览器登录状态自动导入 PAPERLEAP，原站收藏同步尚未实现。
 
 ## 源设置与实现参考
 
 `IConfigurableComicSource` 是可选扩展契约，不改变原有 `IComicSource`。实现提供默认/当前 `SourceConnectionSettings`、令牌前缀和 `Configure`；宿主只对这些源显示“源设置”。拷贝使用 `Token`，再漫画使用 `Bearer`。接口地址必须为不带凭据、查询或锚点的 HTTPS 基址，包含 API 路径；源可在不重新编译的情况下修改线路。多页目录使用同一个配置快照，取消请求会传递到 HTTP 层。
 
-宿主通过 Windows DPAPI CurrentUser 加密整个设置对象，按源 ID 隔离保存在 `%LOCALAPPDATA%\PAPERLEAP\source-settings`，原子替换。读取损坏设置时提示并使用默认线路，原文件保留直到用户重新保存。令牌只添加至 API 请求，不写入正文/封面请求头；默认 HTTP 客户端不跟随重定向，避免接口换域时错误转发凭据。
+宿主通过 Windows DPAPI CurrentUser 加密整个设置对象，按源 ID 隔离保存在 `%LOCALAPPDATA%\PAPERLEAP\source-settings`，原子替换。读取损坏设置时提示并使用默认线路，原文件保留直到用户重新保存。拷贝/再漫画令牌只添加至 API 请求，不写入正文/封面请求头；Komiic Cookie 添加至对应原站的查询和正文图片 API，不发给封面 CDN。默认 HTTP 客户端不跟随重定向，避免接口换域时错误转发凭据。可选 `IAccountComicSource` 提供登录及额度查询，不改变原有版本 1 必需接口。
 
 接口行为参考 [Rulia 拷贝插件](https://github.com/RuliaReader/plugin.CopyManga) 和 [Rulia 再漫画插件](https://github.com/RuliaReader/plugin.ZaiManHua)，以真实只读请求核对响应结构后独立编写 C# 适配，不执行或打包其 JavaScript。相较参考实现补充完整目录分页、多分组、错误处理和本地设置保存。域名与接口版本仍可能变化，需要少量真实请求回归验证。
 
@@ -71,7 +72,7 @@ void Dispose();
 
 ## 下载与验证
 
-下载并发最多 4，封面任务最多 2。相同请求在缓存锁内检查，避免双文档重复下载。请求支持取消、25 秒超时和最多两次瞬态错误重试；403/429 不重试。单图片最多 32 MB，解码前限制原始像素数，渲染输出最多 3600 万像素。缓存原子写入并按最近访问时间淘汰，默认 1 GB；缓存目录只保存图片，不保存章节索引，不构成完整离线书库。
+下载并发最多 4，封面任务最多 2；显式离线下载逐页进行。相同请求在缓存锁内检查，避免双文档重复下载。请求支持取消、25 秒超时和最多两次瞬态错误重试；402/403/429 不重试，429 按 Retry-After 冷却。单图片最多 32 MB，解码前限制原始像素数，渲染输出最多 3600 万像素。普通缓存原子写入并按最近访问时间淘汰，默认 1 GB；`offline` 子目录独立保留显式下载，`indexes` 子目录保存加密的章节/页面索引，从书架进入时优先使用本地数据。
 
 `OnlineSourceTests` 和 `OnlineImageTests` 使用模拟 HTTP 验证 GraphQL 变量、章节顺序、Referer、配额错误、插件加载、并发去重、取消恢复、缓存预算及 JPEG/WebP 渲染。真实网站验证应少量手动进行，不将外部站点可用性纳入常规单元测试。
 

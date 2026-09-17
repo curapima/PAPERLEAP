@@ -50,6 +50,29 @@ public sealed class OnlineShelfStore
             .OrderByDescending(e => e.Progress?.ReadAt ?? e.AddedAt).ToArray(); }
     }
 
+    public IReadOnlyList<OnlineShelfEntry> RecentBooks
+    {
+        get { lock (_gate) return _entries.Where(e => e.Progress is not null)
+            .OrderByDescending(e => e.Progress!.ReadAt).ToArray(); }
+    }
+
+    public Task RecordReadingAsync(string sourceId, string sourceName, string website, OnlineComic comic,
+        OnlineReadingProgress progress) => ChangeAsync(entries =>
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourceId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(comic.Id);
+        var index = entries.FindIndex(e => e.SourceId == sourceId && e.Comic.Id == comic.Id);
+        var normalized = progress with { PageIndex = Math.Clamp(progress.PageIndex, 0, Math.Max(0, progress.PageCount - 1)) };
+        if (index < 0)
+            entries.Add(new(sourceId, sourceName, website, comic, DateTimeOffset.UtcNow, false, normalized));
+        else
+        {
+            if (entries[index].Progress is { } previous && previous.ReadAt > progress.ReadAt) return false;
+            entries[index] = entries[index] with { SourceName = sourceName, Website = website, Comic = comic, Progress = normalized };
+        }
+        return true;
+    });
+
     public OnlineShelfEntry? Find(string sourceId, string comicId)
     {
         lock (_gate) return _entries.Find(e => e.SourceId == sourceId && e.Comic.Id == comicId);

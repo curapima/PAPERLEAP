@@ -14,13 +14,45 @@ public sealed class OnlineImageCache : IDisposable
     private readonly SemaphoreSlim[] _locks = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1)).ToArray();
     private readonly SemaphoreSlim _downloads = new(4);
     private readonly object _diskGate = new();
+    private readonly Dictionary<string, DateTimeOffset> _cooldowns = new();
+    public string DirectoryPath => _directory;
+
+    private string? OfflinePath(OnlinePage page) => page.OfflineKey is { Length: 64 } key && key.All(Uri.IsHexDigit)
+        ? Path.Combine(_directory, "offline", key + ".image") : null;
+
+    public bool IsDownloaded(OnlinePage page)
+    {
+        lock (_diskGate) return OfflinePath(page) is { } path && File.Exists(path) && new FileInfo(path).Length is > 0 and <= MaxImageBytes;
+    }
+
+    public async Task SaveOfflineAsync(string sourceId, OnlinePage page, CancellationToken cancellationToken)
+    {
+        var path = OfflinePath(page) ?? throw new ArgumentException("章节索引缺失，无法保存离线页。");
+        var bytes = await GetAsync(sourceId, page, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_diskGate)
+        {
+            if (File.Exists(path)) return;
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try { File.WriteAllBytes(temp, bytes); File.Move(temp, path, true); }
+            finally { if (File.Exists(temp)) File.Delete(temp); }
+        }
+    }
+
+    public void RemoveOffline(IEnumerable<OnlinePage> pages)
+    {
+        lock (_diskGate)
+            foreach (var page in pages)
+                if (OfflinePath(page) is { } path) File.Delete(path);
+    }
 
     public OnlineImageCache(string directory, HttpMessageHandler? handler = null, long budgetBytes = 1024L * 1024 * 1024)
     {
         _directory = directory;
         _budget = budgetBytes;
         Directory.CreateDirectory(directory);
-        _client = handler is null ? new HttpClient() : new HttpClient(handler);
+        _client = handler is null ? ComicHttpClient.Create() : new HttpClient(handler);
         _client.Timeout = Timeout.InfiniteTimeSpan;
     }
 
@@ -35,6 +67,11 @@ public sealed class OnlineImageCache : IDisposable
         {
             lock (_diskGate)
             {
+                if (OfflinePath(page) is { } offline && File.Exists(offline))
+                {
+                    if (new FileInfo(offline).Length is > 0 and <= MaxImageBytes) return File.ReadAllBytes(offline);
+                    File.Delete(offline);
+                }
                 if (File.Exists(path))
                 {
                     var info = new FileInfo(path);
@@ -49,7 +86,7 @@ public sealed class OnlineImageCache : IDisposable
             }
             await _downloads.WaitAsync(cancellationToken).ConfigureAwait(false);
             byte[] data;
-            try { data = await DownloadAsync(page, cancellationToken).ConfigureAwait(false); }
+            try { data = await DownloadAsync(sourceId, page, cancellationToken).ConfigureAwait(false); }
             finally { _downloads.Release(); }
             cancellationToken.ThrowIfCancellationRequested();
             lock (_diskGate)
@@ -75,7 +112,11 @@ public sealed class OnlineImageCache : IDisposable
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            lock (_diskGate) File.Delete(Path.Combine(_directory, Convert.ToHexString(hash) + ".image"));
+            lock (_diskGate)
+            {
+                File.Delete(Path.Combine(_directory, Convert.ToHexString(hash) + ".image"));
+                if (OfflinePath(page) is { } offline) File.Delete(offline);
+            }
         }
         finally { gate.Release(); }
     }
@@ -85,13 +126,18 @@ public sealed class OnlineImageCache : IDisposable
         // Header changes (including a different account) must not reuse another request's cache entry.
         var headers = string.Join("\n", (page.Headers ?? new Dictionary<string, string>())
             .OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase).Select(p => $"{p.Key}:{p.Value}"));
-        return SHA256.HashData(Encoding.UTF8.GetBytes($"{sourceId}\n{page.Url}\n{headers}"));
+        var encryption = page.Encryption is { } cipher ? $"\n{cipher.KeyHex}:{cipher.IvHex}" : "";
+        return SHA256.HashData(Encoding.UTF8.GetBytes($"{sourceId}\n{page.Url}\n{headers}{encryption}"));
     }
 
-    private async Task<byte[]> DownloadAsync(OnlinePage page, CancellationToken cancellationToken)
+    private async Task<byte[]> DownloadAsync(string sourceId, OnlinePage page, CancellationToken cancellationToken)
     {
+        var cooldownKey = sourceId + "\n" + page.Url.Authority;
         for (var attempt = 0; ; attempt++)
         {
+            lock (_diskGate)
+                if (_cooldowns.TryGetValue(cooldownKey, out var until) && until > DateTimeOffset.UtcNow)
+                    throw new HttpRequestException($"请求过于频繁，请在 {until.ToLocalTime():HH:mm:ss} 后重试；已缓存的页面仍可阅读。", null, HttpStatusCode.TooManyRequests);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(25));
             try
@@ -101,11 +147,16 @@ public sealed class OnlineImageCache : IDisposable
                     request.Headers.TryAddWithoutValidation(header.Key, header.Value);
                 using var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
                     .ConfigureAwait(false);
+                if (response.StatusCode == HttpStatusCode.TooManyRequests)
+                {
+                    var until = response.Headers.RetryAfter?.Date ?? DateTimeOffset.UtcNow.Add(response.Headers.RetryAfter?.Delta ?? TimeSpan.FromMinutes(1));
+                    lock (_diskGate) _cooldowns[cooldownKey] = until;
+                }
                 ThrowForStatus(response);
                 if (response.Content.Headers.ContentLength > MaxImageBytes)
                     throw new InvalidDataException("图片超过 32 MB 限制。");
                 var contentType = response.Content.Headers.ContentType?.MediaType;
-                if (contentType is not null && !contentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
+                if (page.Encryption is null && contentType is not null && !contentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
                     && contentType != "application/octet-stream")
                     throw new InvalidDataException("漫画源返回了非图片内容，请稍后重试或在原站检查访问状态。");
                 await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
@@ -118,7 +169,7 @@ public sealed class OnlineImageCache : IDisposable
                     buffer.Write(chunk, 0, count);
                 }
                 if (buffer.Length == 0) throw new InvalidDataException("漫画源返回了空图片。");
-                return buffer.ToArray();
+                return DecodeImage(buffer.ToArray(), page.Encryption);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
@@ -130,6 +181,26 @@ public sealed class OnlineImageCache : IDisposable
         }
     }
 
+    private static byte[] DecodeImage(byte[] bytes, OnlineImageEncryption? encryption)
+    {
+        if (encryption is null) return bytes;
+        try
+        {
+            using var aes = Aes.Create();
+            aes.Key = Convert.FromHexString(encryption.KeyHex);
+            var plain = aes.DecryptCbc(bytes, Convert.FromHexString(encryption.IvHex));
+            var text = Encoding.UTF8.GetString(plain);
+            var comma = text.IndexOf(',');
+            if (comma < 0 || !text.StartsWith("data:image/", StringComparison.Ordinal) || !text[..comma].EndsWith(";base64", StringComparison.Ordinal))
+                throw new InvalidDataException("图片解码返回了无效格式。");
+            var result = Convert.FromBase64String(text[(comma + 1)..]);
+            if (result.Length is 0 or > MaxImageBytes) throw new InvalidDataException("解码图片大小无效。");
+            return result;
+        }
+        catch (Exception e) when (e is CryptographicException or FormatException or ArgumentException)
+        { throw new InvalidDataException("图片解码失败，请刷新章节或检查原站账号权限。", e); }
+    }
+
     public static void ThrowForStatus(HttpResponseMessage response)
     {
         if (response.IsSuccessStatusCode) return;
@@ -137,14 +208,23 @@ public sealed class OnlineImageCache : IDisposable
         {
             HttpStatusCode.Unauthorized => "漫画源要求登录，请在原站检查账户访问权限。",
             HttpStatusCode.Forbidden => "漫画源拒绝访问，请在原站检查访问状态。",
-            HttpStatusCode.TooManyRequests => "已达到漫画源的访问额度，请稍后再试。",
+            HttpStatusCode.PaymentRequired when response.RequestMessage?.RequestUri?.Host is "komiic.com" or "komiic.cc"
+                => "Komiic 图片额度已用完。可登录账号提高额度，或等待原站额度重置；已缓存页面仍可阅读。",
+            HttpStatusCode.TooManyRequests => "请求过于频繁，漫画源已限流，请稍后重试（不一定是每日额度用完）。",
             _ => $"漫画源请求失败（HTTP {(int)response.StatusCode}）。"
         };
         throw new HttpRequestException(message, null, response.StatusCode);
     }
 
-    public static string DescribeError(Exception exception) => exception is HttpRequestException { StatusCode: null }
-        ? "连接漫画源失败，请检查网络后重试。" : exception.Message;
+    public static string DescribeError(Exception exception) => exception switch
+    {
+        HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError }
+            => "无法与漫画源建立安全连接，请检查代理线路或切换漫画源线路后重试。",
+        HttpRequestException { HttpRequestError: HttpRequestError.NameResolutionError }
+            => "无法解析漫画源地址，请检查网络或 DNS 设置后重试。",
+        HttpRequestException { StatusCode: null } => "连接漫画源失败，请检查网络和代理后重试。",
+        _ => exception.Message
+    };
 
     private void Trim()
     {

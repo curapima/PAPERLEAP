@@ -8,7 +8,12 @@
     <AssemblyName>PAPERLEAP</AssemblyName>
     <RootNamespace>PAPERLEAP</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
   </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="Assets\app.ico" />
+    <Resource Include="Assets\app-icon.png" />
+  </ItemGroup>
   <ItemGroup>
     <Compile Remove="Domain\**\*.cs" />
     <Compile Remove="Rendering\ByteBudgetLruCache.cs" />
@@ -24,6 +29,7 @@
     <ProjectReference Include="..\PAPERLEAP.Sources.Komiic\PAPERLEAP.Sources.Komiic.csproj" />
     <ProjectReference Include="..\PAPERLEAP.Sources.CopyManga\PAPERLEAP.Sources.CopyManga.csproj" />
     <ProjectReference Include="..\PAPERLEAP.Sources.Zaimanhua\PAPERLEAP.Sources.Zaimanhua.csproj" />
+    <ProjectReference Include="..\PAPERLEAP.Sources.Web\PAPERLEAP.Sources.Web.csproj" />
     <ProjectReference Include="..\PAPERLEAP.Images\PAPERLEAP.Images.csproj" />
     <ProjectReference Include="..\PAPERLEAP.Pdfium\PAPERLEAP.Pdfium.csproj" />
   </ItemGroup>

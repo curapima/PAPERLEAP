@@ -5,6 +5,7 @@
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         mc:Ignorable="d"
         Title="{Binding Title}"
+        Icon="/PAPERLEAP;component/Assets/app.ico"
         Width="1360"
         Height="880"
         MinWidth="960"
@@ -74,52 +75,6 @@
     </DataTemplate>
 
     <!-- 书库卡片按钮：hover 上浮 -->
-    <Style x:Key="LibraryCardButton" TargetType="Button">
-      <Setter Property="Width" Value="196" />
-      <Setter Property="Margin" Value="0,0,24,34" />
-      <Setter Property="Padding" Value="0" />
-      <Setter Property="Cursor" Value="Hand" />
-      <Setter Property="Background" Value="Transparent" />
-      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Border x:Name="CardRoot" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
-              <Border.RenderTransform>
-                <TranslateTransform x:Name="Lift" Y="0" />
-              </Border.RenderTransform>
-              <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" />
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True">
-                <Trigger.EnterActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="Lift" Storyboard.TargetProperty="Y" To="-4" Duration="0:0:0.18">
-                        <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.EnterActions>
-                <Trigger.ExitActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="Lift" Storyboard.TargetProperty="Y" To="0" Duration="0:0:0.26">
-                        <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.ExitActions>
-              </Trigger>
-              <Trigger Property="IsPressed" Value="True">
-                <Setter TargetName="CardRoot" Property="Opacity" Value="0.72" />
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-
     <!-- 书库条目：无框悬浮封面 + 书脊渐变 + hover 加深投影/封面轻放大 -->
     <DataTemplate x:Key="LibraryItemTemplate">
       <Button Style="{StaticResource LibraryCardButton}"
@@ -226,11 +181,29 @@
       </DataTemplate.Triggers>
     </DataTemplate>
 
+    <DataTemplate x:Key="RecentReadingTemplate">
+      <Button Style="{StaticResource LibraryCardButton}" Click="RecentRead_Click" ToolTip="{Binding ProgressLabel}">
+        <StackPanel>
+          <Border Height="272" Background="#EEEEEE" CornerRadius="6" ClipToBounds="True" BorderBrush="#16000000" BorderThickness="1">
+            <Grid>
+              <Path Width="30" Height="30" Style="{StaticResource IconPath}" Data="{StaticResource IconBook}" Stroke="#C9C9C9"/>
+              <Image Source="{Binding Cover}" Stretch="UniformToFill"/>
+              <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="10" Background="#EFFFFFFF" CornerRadius="5" Padding="7,3">
+                <TextBlock Text="{Binding SourceLabel}" FontSize="10"/>
+              </Border>
+            </Grid>
+          </Border>
+          <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Margin="1,12,0,0" TextTrimming="CharacterEllipsis"/>
+          <TextBlock Text="{Binding ProgressLabel}" Foreground="#777777" FontSize="11" Margin="1,5,0,0" TextTrimming="CharacterEllipsis"/>
+        </StackPanel>
+      </Button>
+    </DataTemplate>
+
     <DataTemplate x:Key="OnlineShelfTemplate">
       <StackPanel Width="196" Margin="0,0,24,28">
         <Button Style="{StaticResource LibraryCardButton}" Margin="0" Click="ShelfRead_Click" ToolTip="{Binding ProgressLabel}">
           <StackPanel>
-            <Border Height="240" Background="#EEEEEE" CornerRadius="6" ClipToBounds="True">
+            <Border Height="272" Background="#EEEEEE" CornerRadius="6" ClipToBounds="True">
               <Grid>
                 <Path Width="30" Height="30" Style="{StaticResource IconPath}" Data="{StaticResource IconBook}" Stroke="#BBBBBB"/>
                 <Image Source="{Binding Cover}" Stretch="UniformToFill"/>
@@ -246,7 +219,9 @@
         <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
           <Button Content="{Binding ReadLabel}" Click="ShelfRead_Click" Style="{StaticResource PrimaryButton}" Padding="10,7" FontSize="11" Margin="0"/>
           <Button Content="选章节" Click="ShelfChapters_Click" Padding="8,7" FontSize="11"/>
-          <Button Content="移出" Click="ShelfRemove_Click" Padding="6,7" FontSize="11" Foreground="#888888" ToolTip="移出书架，保留阅读进度"/>
+          <Button Content="移出" Click="ShelfRemove_Click" Padding="6,7" FontSize="11" Foreground="#888888" ToolTip="移出书架，保留阅读进度">
+            <Button.Style><Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding Entry.IsOnShelf}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></Button.Style>
+          </Button>
         </StackPanel>
       </StackPanel>
     </DataTemplate>
@@ -292,16 +267,16 @@
             </Grid.ColumnDefinitions>
 
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-              <Border Width="26" Height="26" Background="{StaticResource Accent}" CornerRadius="7">
-                <Path Width="13" Height="13" Style="{StaticResource IconPath}"
-                      Data="{StaticResource IconBook}" Stroke="#FFFFFF" StrokeThickness="2.8" />
-              </Border>
+              <Image Width="28" Height="28" Source="/PAPERLEAP;component/Assets/app-icon.png"
+                     RenderOptions.BitmapScalingMode="HighQuality" />
               <TextBlock Margin="10,0,0,0" VerticalAlignment="Center"
                          FontSize="13.5" FontWeight="SemiBold" Text="PAPERLEAP" />
               <Border Style="{StaticResource Divider}" Margin="12,0,10,0" />
               <Button x:Name="LibraryButton" Content="书库" Click="LibraryButton_Click"
                       WindowChrome.IsHitTestVisibleInChrome="True" />
-              <Button Content="在线漫画" Click="OnlineButton_Click" ToolTip="浏览漫画源或选择当前漫画章节"
+              <Button x:Name="OnlineChaptersButton" Content="章节目录" Click="OnlineChapters_Click" Visibility="Collapsed"
+                      WindowChrome.IsHitTestVisibleInChrome="True"/>
+              <Button Content="在线书库" Click="OnlineButton_Click" ToolTip="浏览在线书库"
                       WindowChrome.IsHitTestVisibleInChrome="True" />
             </StackPanel>
 
@@ -561,6 +536,12 @@
         <ScrollViewer x:Name="LibraryScrollViewer" Grid.Row="1" VerticalScrollBarVisibility="Auto"
                       PreviewMouseWheel="LibraryScrollViewer_PreviewMouseWheel">
           <StackPanel MaxWidth="1280" Margin="40,26,40,32">
+            <StackPanel x:Name="RecentReadingSection" Visibility="Collapsed" Margin="0,0,0,28">
+              <TextBlock Text="继续阅读" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,18"/>
+              <ItemsControl x:Name="RecentReadingItems" ItemTemplate="{StaticResource RecentReadingTemplate}">
+                <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+              </ItemsControl>
+            </StackPanel>
             <StackPanel x:Name="OnlineShelfSection" Margin="0,0,0,30" Visibility="Collapsed">
               <DockPanel Margin="0,0,0,18">
                 <Button DockPanel.Dock="Right" Content="找漫画 →" Click="OnlineButton_Click"/>
@@ -577,8 +558,8 @@
                 <DockPanel>
                   <Button DockPanel.Dock="Right" Content="浏览在线漫画" Click="OnlineButton_Click" Style="{StaticResource PrimaryButton}" VerticalAlignment="Center"/>
                   <StackPanel>
-                    <TextBlock Text="把想看的漫画留在书架" FontSize="15" FontWeight="SemiBold"/>
-                    <TextBlock Text="在漫画详情中点击“加入书架”，下次从这里继续阅读。" Foreground="#777777" Margin="0,8,14,0" TextWrapping="Wrap"/>
+                    <TextBlock Text="发现下一本想读的漫画" FontSize="15" FontWeight="SemiBold"/>
+                    <TextBlock Text="进入在线书库浏览封面，直接开始阅读；喜欢的漫画可以收藏。" Foreground="#777777" Margin="0,8,14,0" TextWrapping="Wrap"/>
                   </StackPanel>
                 </DockPanel>
               </Border>
@@ -618,6 +599,8 @@
           </StackPanel>
         </ScrollViewer>
       </Grid>
+
+      <ContentControl x:Name="OnlineSurface" Grid.Row="1" Panel.ZIndex="21" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
 
       <!-- ================= 底部状态栏 ================= -->
       <Border x:Name="StatusBar" Grid.Row="2"

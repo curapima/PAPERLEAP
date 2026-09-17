@@ -6,6 +6,7 @@ using PAPERLEAP.Rendering.Images;
 using PAPERLEAP.Sources.Komiic;
 using PAPERLEAP.Sources.CopyManga;
 using PAPERLEAP.Sources.Zaimanhua;
+using PAPERLEAP.Sources.Web;
 
 namespace PAPERLEAP;
 
@@ -15,6 +16,7 @@ public partial class MainWindow
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PAPERLEAP");
     private readonly CancellationTokenSource _onlineCancellation = new();
     private OnlineImageCache? _onlineCache;
+    private OnlineContentStore? _onlineContent;
     private SourceCatalog? _sourceCatalog;
     private OnlineSelection? _onlineSelection;
     private static string PluginDirectory => Path.Combine(OnlineDataDirectory, "plugins");
@@ -23,7 +25,7 @@ public partial class MainWindow
     {
         if (_sourceCatalog is null)
         {
-            _sourceCatalog = new SourceCatalog([new KomiicChinaSource(), new KomiicSource(), new CopyMangaSource(), new ZaimanhuaSource()], PluginDirectory);
+            _sourceCatalog = new SourceCatalog([new KomiicChinaSource(), new KomiicSource(), new CopyMangaSource(), new ZaimanhuaSource(), .. WebSources.Create()], PluginDirectory);
             var settingsStore = new SourceSettingsStore(Path.Combine(OnlineDataDirectory, "source-settings"));
             foreach (var source in _sourceCatalog.Sources.OfType<IConfigurableComicSource>())
             {
@@ -39,7 +41,12 @@ public partial class MainWindow
             }
         }
         _onlineCache ??= new OnlineImageCache(Path.Combine(OnlineDataDirectory, "online-cache"));
+        _onlineContent ??= new OnlineContentStore(_onlineCache);
     }
+
+    private OnlineLibraryView? _onlineBrowser;
+    private OnlineLibraryView? _onlineDetailBrowser;
+    private bool _returnToOnlineBrowser;
 
     private async void OnlineButton_Click(object sender, RoutedEventArgs e)
     {
@@ -48,18 +55,59 @@ public partial class MainWindow
         {
             await FlushOnlineProgressAsync();
             EnsureOnlineServices();
-            var browser = new OnlineLibraryWindow(_sourceCatalog!, _onlineCache!, PluginDirectory, _onlineSelection, Shelf) { Owner = this };
-            if (browser.ShowDialog() == true && browser.Selection is { } selection)
-            {
-                _isSwitchingBook = true;
-                try { await OpenOnlineSelectionAsync(selection, selection.InitialPage); }
-                finally { _isSwitchingBook = false; }
-            }
-            else if (LibrarySurface.Visibility == Visibility.Visible) await RefreshShelfAsync();
+            _onlineBrowser ??= CreateOnlineBrowser();
+            ShowOnlineBrowser(_onlineBrowser);
         }
         catch (OperationCanceledException) { }
         catch (Exception exception)
-        { MessageBox.Show(this, exception.Message, "无法打开在线漫画", MessageBoxButton.OK, MessageBoxImage.Information); }
+        { MessageBox.Show(this, exception.Message, "无法打开在线书库", MessageBoxButton.OK, MessageBoxImage.Information); }
+    }
+
+    private async void OnlineChapters_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isSwitchingBook || _shelfNavigationBusy || _onlineSelection is not { } current) return;
+        await FlushOnlineProgressAsync();
+        _onlineDetailBrowser?.Suspend();
+        _onlineDetailBrowser = CreateOnlineBrowser(Shelf.Find(current.Source.Id, current.Comic.Id)
+            ?? new(current.Source.Id, current.Source.Name, current.Source.Website.ToString(), current.Comic, DateTimeOffset.UtcNow, false));
+        ShowOnlineBrowser(_onlineDetailBrowser);
+    }
+
+    private OnlineLibraryView CreateOnlineBrowser(OnlineShelfEntry? entry = null)
+    {
+        var browser = new OnlineLibraryView(_sourceCatalog!, _onlineCache!, PluginDirectory, shelf: Shelf, shelfEntry: entry);
+        browser.HomeRequested += async (_, _) => await ShowLibraryRootAsync();
+        browser.OpenSelectionAsync = async selection =>
+        {
+            if (_isSwitchingBook || _shelfNavigationBusy) return;
+            _isSwitchingBook = true;
+            var previousReturn = _returnToOnlineBrowser;
+            _returnToOnlineBrowser = true;
+            try
+            {
+                await OpenOnlineSelectionAsync(selection, selection.InitialPage);
+            }
+            catch { _returnToOnlineBrowser = previousReturn; throw; }
+            finally { _isSwitchingBook = false; }
+        };
+        return browser;
+    }
+
+    private void ShowOnlineBrowser(OnlineLibraryView browser)
+    {
+        ShowLibraryChrome();
+        _libraryLoadCancellation.Cancel();
+        LibrarySurface.Visibility = Visibility.Collapsed;
+        OnlineSurface.Content = browser;
+        OnlineSurface.Visibility = Visibility.Visible;
+        browser.Resume();
+    }
+
+    private void HideOnlineBrowser()
+    {
+        if (OnlineSurface.Visibility == Visibility.Visible && OnlineSurface.Content is OnlineLibraryView browser)
+            browser.Suspend();
+        OnlineSurface.Visibility = Visibility.Collapsed;
     }
 
     private async Task OpenOnlineSelectionAsync(OnlineSelection selection, int initialPage = 0)
@@ -84,6 +132,13 @@ public partial class MainWindow
         _currentLibraryPath = null;
         _playbackQueue = [];
         _playbackIndex = -1;
+        try
+        {
+            await Shelf.RecordReadingAsync(selection.Source.Id, selection.Source.Name, selection.Source.Website.ToString(),
+                selection.Comic, new(chapter.Id, chapter.Title, chapter.Group, _viewModel.CurrentPage,
+                    _viewModel.PageCount, DateTimeOffset.UtcNow));
+        }
+        catch (Exception exception) { _viewModel.ReportStatus("阅读记录保存失败：" + exception.Message); }
         await FlushOnlineProgressAsync();
         ShowReader();
         EmptyState.Visibility = Visibility.Collapsed;
@@ -106,7 +161,7 @@ public partial class MainWindow
         {
             var chapter = current.Chapters[index];
             var token = _onlineCancellation.Token;
-            var pages = await current.Source.GetPagesAsync(current.Comic.Id, chapter.Id, token);
+            var pages = await _onlineContent!.GetPagesAsync(current.Source, current.Comic.Id, chapter.Id, token);
             // Keep the current chapter intact when the new chapter is unavailable.
             using var preview = new OnlineComicDocument(current.Source.Id, current.Comic.Id, chapter.Id, pages, _onlineCache!);
             await preview.RenderAsync(RenderRequest.FullPage(0, 256), token);

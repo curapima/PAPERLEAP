@@ -23,6 +23,7 @@ public sealed class ReadingHistoryTests
             Assert.Equal(100, restored.Find(second)!.Percent);
             Assert.Equal(second, restored.LatestBook([first, second]));
             Assert.Equal(first, restored.LatestBook([first]));
+            Assert.Equal(new[] { second, first }, restored.RecentBooks.Select(entry => entry.Path));
             Assert.Null(restored.LatestBook([Path.Combine(folder, "missing.cbz")]));
         }
         finally { if (Directory.Exists(folder)) Directory.Delete(folder, true); }

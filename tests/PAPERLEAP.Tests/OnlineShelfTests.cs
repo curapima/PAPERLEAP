@@ -8,6 +8,51 @@ public sealed class OnlineShelfTests
         new(chapter, "第 02 话", "chapter", page, 24, DateTimeOffset.UtcNow);
 
     [Fact]
+    public async Task ReadingWithoutFavoritePersistsAndCanBeFavoritedLater()
+    {
+        using var folder = new TestFolder();
+        var path = Path.Combine(folder.Path, "shelf.json");
+        var shelf = new OnlineShelfStore(path);
+        await shelf.RecordReadingAsync("a", "A", "https://example.test", new("1", "漫画"), Progress(page: 4));
+        var reopened = new OnlineShelfStore(path);
+        Assert.Empty(reopened.Books);
+        Assert.Equal(4, Assert.Single(reopened.RecentBooks).Progress!.PageIndex);
+        await reopened.SaveProgressAsync("a", "1", Progress(page: 9));
+        await reopened.AddAsync("a", "A", "https://example.test", new("1", "漫画"));
+        Assert.Equal(9, Assert.Single(reopened.Books).Progress!.PageIndex);
+        Assert.Single(reopened.RecentBooks);
+    }
+
+    [Fact]
+    public async Task ReadingDoesNotRestoreRemovedFavoriteOrOverwriteNewerProgress()
+    {
+        using var folder = new TestFolder();
+        var shelf = new OnlineShelfStore(Path.Combine(folder.Path, "shelf.json"));
+        await shelf.AddAsync("a", "A", "https://example.test", new("1", "漫画"));
+        await shelf.SetOnShelfAsync("a", "1", false);
+        var newest = Progress(page: 12);
+        await shelf.RecordReadingAsync("a", "A", "https://example.test", new("1", "漫画"), newest);
+        await shelf.RecordReadingAsync("a", "A", "https://example.test", new("1", "漫画"),
+            newest with { PageIndex = 2, ReadAt = newest.ReadAt.AddMinutes(-1) });
+        Assert.Empty(shelf.Books);
+        Assert.Equal(12, Assert.Single(shelf.RecentBooks).Progress!.PageIndex);
+    }
+
+    [Fact]
+    public async Task RecentReadingKeepsSourcesSeparateAndClampsPageNumbers()
+    {
+        using var folder = new TestFolder();
+        var shelf = new OnlineShelfStore(Path.Combine(folder.Path, "shelf.json"));
+        var first = Progress(page: 100);
+        await shelf.RecordReadingAsync("a", "A", "https://example.test", new("1", "同名"), first);
+        await shelf.RecordReadingAsync("b", "B", "https://example.test", new("1", "同名"),
+            first with { ReadAt = first.ReadAt.AddMinutes(1), PageIndex = -5 });
+        Assert.Equal(new[] { "b", "a" }, shelf.RecentBooks.Select(entry => entry.SourceId));
+        Assert.Equal(0, shelf.RecentBooks[0].Progress!.PageIndex);
+        Assert.Equal(23, shelf.RecentBooks[1].Progress!.PageIndex);
+    }
+
+    [Fact]
     public async Task AddUsesSourceAndComicIdentityAndKeepsProgressOnReadd()
     {
         using var folder = new TestFolder();

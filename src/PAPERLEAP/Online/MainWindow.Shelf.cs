@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using PAPERLEAP.Online;
+using PAPERLEAP.Library;
 using PAPERLEAP.ViewModels;
 
 namespace PAPERLEAP;
@@ -47,10 +48,17 @@ public partial class MainWindow
         var version = ++_shelfDisplayVersion;
         OnlineShelfSection.Visibility = _currentLibraryPath is null ? Visibility.Visible : Visibility.Collapsed;
         LocalLibraryHeading.Visibility = _currentLibraryPath is null ? Visibility.Visible : Visibility.Collapsed;
+        RecentReadingSection.Visibility = Visibility.Collapsed;
         if (_currentLibraryPath is not null) return;
         await FlushOnlineProgressAsync();
         if (version != _shelfDisplayVersion || _currentLibraryPath is not null) return;
         var items = Shelf.Books.Select(entry => new OnlineShelfItem(entry)).ToArray();
+        var recent = Shelf.RecentBooks.Select(entry => new RecentReadingItem { OnlineEntry = entry })
+            .Concat(_readingHistory.RecentBooks.Where(entry => File.Exists(entry.Path) || Directory.Exists(entry.Path))
+                .Select(entry => new RecentReadingItem { LocalProgress = entry }))
+            .OrderByDescending(item => item.ReadAt).Take(12).ToArray();
+        RecentReadingItems.ItemsSource = recent;
+        RecentReadingSection.Visibility = recent.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         OnlineShelfItems.ItemsSource = items;
         OnlineShelfEmpty.Visibility = items.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         OnlineShelfCount.Text = $"{items.Length} 本";
@@ -60,17 +68,48 @@ public partial class MainWindow
             var cover = await OnlineShelfItem.LoadCoverAsync(Shelf.CoverPath(item.Entry.SourceId, item.Entry.Comic.Id));
             if (version == _shelfDisplayVersion) item.Cover = cover;
         });
-        await Task.WhenAll(covers);
+        var recentCovers = recent.Select(async item =>
+        {
+            if (item.OnlineEntry is { } entry)
+            {
+                var cover = await OnlineShelfItem.LoadCoverAsync(Shelf.CoverPath(entry.SourceId, entry.Comic.Id));
+                if (version == _shelfDisplayVersion) item.Cover = cover;
+            }
+            else if (item.LocalProgress is { } local)
+            {
+                var book = new LibraryItemViewModel { Name = item.Title, FullPath = local.Path, IsFolder = false };
+                try
+                {
+                    await _libraryService.PopulateCoversAsync(book, _onlineCancellation.Token);
+                    if (version == _shelfDisplayVersion) item.Cover = book.Cover1;
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception) { /* A recent book stays usable when its cover cannot be rendered. */ }
+            }
+        });
+        await Task.WhenAll(covers.Concat(recentCovers));
+    }
+
+    private async void RecentRead_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: RecentReadingItem item } || _shelfNavigationBusy || _isSwitchingBook) return;
+        if (item.OnlineEntry is { } entry) await ReadShelfItemAsync(new OnlineShelfItem(entry));
+        else if (item.LocalProgress is { } local) await OpenFileAsync(local.Path, initialPage: local.PageIndex);
     }
 
     private async void ShelfRead_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { DataContext: OnlineShelfItem item } || _shelfNavigationBusy || _isSwitchingBook) return;
+        if (sender is Button { DataContext: OnlineShelfItem item }) await ReadShelfItemAsync(item);
+    }
+
+    private async Task ReadShelfItemAsync(OnlineShelfItem item)
+    {
+        if (_shelfNavigationBusy || _isSwitchingBook) return;
         _shelfNavigationBusy = true;
         _shelfOpenCancellation?.Dispose();
         _shelfOpenCancellation = CancellationTokenSource.CreateLinkedTokenSource(_onlineCancellation.Token);
         var token = _shelfOpenCancellation.Token;
-        OnlineShelfItems.IsEnabled = false;
+        OnlineShelfItems.IsEnabled = RecentReadingItems.IsEnabled = false;
         ShelfMessage.Text = $"正在打开《{item.Title}》…";
         try
         {
@@ -78,23 +117,25 @@ public partial class MainWindow
             var source = _sourceCatalog!.Sources.FirstOrDefault(s => s.Id == item.Entry.SourceId);
             if (source is null) throw new InvalidOperationException($"漫画源“{item.SourceName}”当前不可用，请恢复相应插件后重试。书架和进度已保留。");
             var entry = Shelf.Find(item.Entry.SourceId, item.Entry.Comic.Id) ?? item.Entry;
-            var chapters = await source.GetChaptersAsync(entry.Comic.Id, token);
+            var chapters = await _onlineContent!.GetChaptersAsync(source, entry.Comic.Id, token);
             var resume = ShelfResume.Resolve(chapters, entry.Progress);
             var chapter = resume.Chapters[resume.Index];
-            var pages = await source.GetPagesAsync(entry.Comic.Id, chapter.Id, token);
+            var pages = await _onlineContent.GetPagesAsync(source, entry.Comic.Id, chapter.Id, token);
             var page = Math.Clamp(resume.PageIndex, 0, Math.Max(0, pages.Count - 1));
             // Verify the resumed page before replacing an already open document.
             using var preview = new Rendering.Images.OnlineComicDocument(source.Id, entry.Comic.Id, chapter.Id, pages, _onlineCache!);
             await preview.RenderAsync(Rendering.RenderRequest.FullPage(page, 256), token);
             token.ThrowIfCancellationRequested();
             _isSwitchingBook = true;
+            _returnToOnlineBrowser = false;
             try { await OpenOnlineSelectionAsync(new(source, entry.Comic, resume.Chapters, resume.Index, pages, page), page); }
             finally { _isSwitchingBook = false; }
+            _returnToOnlineBrowser = false;
             ShelfMessage.Text = "";
         }
         catch (OperationCanceledException) { ShelfMessage.Text = "已取消打开。"; }
         catch (Exception exception) { ShelfMessage.Text = OnlineImageCache.DescribeError(exception); }
-        finally { _shelfNavigationBusy = false; OnlineShelfItems.IsEnabled = true; }
+        finally { _shelfNavigationBusy = false; OnlineShelfItems.IsEnabled = RecentReadingItems.IsEnabled = true; }
     }
 
     private async void ShelfChapters_Click(object sender, RoutedEventArgs e)
@@ -106,11 +147,9 @@ public partial class MainWindow
             EnsureOnlineServices();
             if (!_sourceCatalog!.Sources.Any(s => s.Id == item.Entry.SourceId))
                 throw new InvalidOperationException($"漫画源“{item.SourceName}”当前不可用，请恢复相应插件后重试。");
-            var browser = new OnlineLibraryWindow(_sourceCatalog, _onlineCache!, PluginDirectory, null, Shelf,
-                Shelf.Find(item.Entry.SourceId, item.Entry.Comic.Id) ?? item.Entry) { Owner = this };
-            if (browser.ShowDialog() == true && browser.Selection is { } selection)
-                await OpenOnlineSelectionAsync(selection, selection.InitialPage);
-            else await RefreshShelfAsync();
+            _onlineDetailBrowser?.Suspend();
+            _onlineDetailBrowser = CreateOnlineBrowser(Shelf.Find(item.Entry.SourceId, item.Entry.Comic.Id) ?? item.Entry);
+            ShowOnlineBrowser(_onlineDetailBrowser);
         }
         catch (OperationCanceledException) { }
         catch (Exception exception) { ShelfMessage.Text = OnlineImageCache.DescribeError(exception); }

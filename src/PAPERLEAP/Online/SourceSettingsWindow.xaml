@@ -1,13 +1,27 @@
 <Window x:Class="PAPERLEAP.Online.SourceSettingsWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="源设置" Width="600" SizeToContent="Height" ResizeMode="NoResize"
+        Title="源设置" Width="600" SizeToContent="Height" MaxHeight="850" ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner" Background="White">
-  <StackPanel Margin="28">
+  <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="28">
     <TextBlock x:Name="Heading" FontSize="22" FontWeight="SemiBold" Margin="0,0,0,20"/>
+    <StackPanel x:Name="AccountPanel" Visibility="Collapsed" Margin="0,0,0,18">
+      <TextBlock Text="登录 Komiic 账号" FontWeight="SemiBold"/>
+      <TextBlock Text="邮箱" Margin="0,8,0,4"/>
+      <TextBox x:Name="EmailBox" Padding="8" Margin="0,0,0,8" AutomationProperties.Name="Komiic 邮箱" ToolTip="Komiic 邮箱"/>
+      <TextBlock Text="密码" Margin="0,0,0,4"/>
+      <PasswordBox x:Name="AccountPasswordBox" Padding="8" Margin="0,0,0,8" AutomationProperties.Name="Komiic 密码" ToolTip="Komiic 密码"/>
+      <WrapPanel>
+        <Button x:Name="LoginButton" Content="登录并读取额度" Click="Login_Click"/>
+        <Button x:Name="QuotaButton" Content="查询额度" Click="Quota_Click" Margin="8,0,0,0"/>
+        <Button Content="打开原站" Click="Website_Click" Margin="8,0,0,0"/>
+      </WrapPanel>
+      <TextBlock Text="密码仅用于向原站登录，不保存。登录成功后点击“保存”启用账号。" Foreground="#777777" TextWrapping="Wrap" Margin="0,8,0,0"/>
+      <TextBlock x:Name="QuotaText" TextWrapping="Wrap" Margin="0,8,0,0"/>
+    </StackPanel>
     <TextBlock Text="接口地址" FontWeight="SemiBold"/>
     <TextBox x:Name="ApiBox" Padding="8" Margin="0,8,0,8" AutomationProperties.Name="接口地址"/>
-    <TextBlock Text="通常保持默认；源更换线路时，可填写包含 API 路径的新地址。" Foreground="#777777" TextWrapping="Wrap"/>
+    <TextBlock x:Name="ApiHint" Text="通常保持默认；源更换线路时，可填写包含 API 路径的新地址。" Foreground="#777777" TextWrapping="Wrap"/>
     <TextBlock Text="登录令牌（可选）" FontWeight="SemiBold" Margin="0,20,0,0"/>
     <PasswordBox x:Name="TokenBox" Padding="8" Margin="0,8,0,8" AutomationProperties.Name="登录令牌"/>
     <TextBlock x:Name="TokenHint" Foreground="#777777" TextWrapping="Wrap"/>
@@ -18,8 +32,8 @@
       <Button Content="恢复默认" Click="Reset_Click" DockPanel.Dock="Left"/>
       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
         <Button Content="取消" IsCancel="True" Margin="0,0,8,0"/>
-        <Button Content="保存" Click="Save_Click" IsDefault="True" Style="{StaticResource PrimaryButton}"/>
+        <Button x:Name="SaveButton" Content="保存" Click="Save_Click" IsDefault="True" Style="{StaticResource PrimaryButton}"/>
       </StackPanel>
     </DockPanel>
-  </StackPanel>
+  </StackPanel></ScrollViewer>
 </Window>

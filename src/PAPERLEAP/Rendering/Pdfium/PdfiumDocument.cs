@@ -11,7 +11,7 @@ public sealed class PdfiumDocument : IPagedDocument
     private const long MaxRenderPixels = 36_000_000;
     private const int PdfRenderAnnotations = 0x01;
     private const int MetadataYieldDelayMilliseconds = 8;
-    private readonly object _documentGate = new();
+    private readonly object _documentGate = PdfiumRuntime.SyncRoot;
     private readonly FpdfDocumentT _document;
     private readonly PageMetadata[] _pages;
     private readonly bool[] _pageMetadataLoaded;
@@ -37,24 +37,28 @@ public sealed class PdfiumDocument : IPagedDocument
     public static PdfiumDocument Open(string filePath, string? password = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
-        PdfiumRuntime.EnsureInitialized();
+        lock (PdfiumRuntime.SyncRoot)
+        {
+            PdfiumRuntime.EnsureInitialized();
+            var fullPath = Path.GetFullPath(filePath);
+            var document = fpdfview.FPDF_LoadDocument(fullPath, password!);
+            if (document is null)
+            {
+                var error = fpdfview.FPDF_GetLastError();
+                throw new InvalidDataException($"PDFium 无法打开该文件，错误码：{error}。");
+            }
 
-        var fullPath = Path.GetFullPath(filePath);
-        var document = fpdfview.FPDF_LoadDocument(fullPath, password!);
-        if (document is null)
-        {
-            var error = fpdfview.FPDF_GetLastError();
-            throw new InvalidDataException($"PDFium 无法打开该文件，错误码：{error}。");
-        }
-
-        try
-        {
-            return new PdfiumDocument(fullPath, document);
-        }
-        catch
-        {
-            fpdfview.FPDF_CloseDocument(document);
-            throw;
+            try
+            {
+                var result = new PdfiumDocument(fullPath, document);
+                PdfiumRuntime.RetainDocument();
+                return result;
+            }
+            catch
+            {
+                fpdfview.FPDF_CloseDocument(document);
+                throw;
+            }
         }
     }
 
@@ -128,6 +132,7 @@ public sealed class PdfiumDocument : IPagedDocument
 
             fpdfview.FPDF_CloseDocument(_document);
             _disposed = true;
+            PdfiumRuntime.ReleaseDocument();
         }
     }
 

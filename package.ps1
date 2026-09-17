@@ -54,6 +54,10 @@ foreach ($name in @('LICENSE', 'THIRD-PARTY-NOTICES.md', 'README.md')) {
     Copy-Item -LiteralPath (Join-Path $projectRoot $name) -Destination $stagingOutput
 }
 Copy-Item -LiteralPath (Join-Path $projectRoot 'licenses') -Destination $stagingOutput -Recurse
+Copy-Item -LiteralPath (Join-Path $projectRoot 'docs') -Destination $stagingOutput -Recurse
+foreach ($name in @('CHANGELOG.md', 'AGENTS.md')) {
+    Copy-Item -LiteralPath (Join-Path $projectRoot $name) -Destination $stagingOutput
+}
 
 if (Test-Path -LiteralPath $latestOutput) {
     Remove-Item -LiteralPath $latestOutput -Recurse -Force

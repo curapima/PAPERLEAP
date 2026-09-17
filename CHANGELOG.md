@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0 — 2026-09-17
+
+- Replace the application and title-bar icons with rounded artwork and a multi-resolution Windows icon.
+- Redesign the README with a download entry, interface previews, feature overview and a separate user guide.
+- Bring the online cover library into the main window with retained browsing position and unified recent reading.
+- Add chapter downloads, resumable offline storage, persistent chapter indexes and Komiic account settings.
+- Add Baozimh, Manhuagui, MangaBZ, Manhuaren, DM5, CCC and MangaDex source integrations. Manhuadui remains an unavailable compatibility entry.
+- Improve source proxy handling, cache migration and PDFium lifetime synchronization.
+
 ## 0.1.0
 
 - First public PAPERLEAP release for Windows 10/11 x64.

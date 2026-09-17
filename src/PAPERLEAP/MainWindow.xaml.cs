@@ -9,6 +9,7 @@ using System.Windows.Media.Animation;
 using System.Windows.Shell;
 using System.Windows.Threading;
 using PAPERLEAP.Domain;
+using PAPERLEAP.Online;
 using PAPERLEAP.Library;
 using PAPERLEAP.Rendering;
 using PAPERLEAP.Rendering.Images;
@@ -153,9 +154,11 @@ public partial class MainWindow : Window
 
     private void ShowReader()
     {
+        HideOnlineBrowser();
         _libraryLoadCancellation.Cancel();
         ToolbarRow.Height = new GridLength(_isFullScreen ? 0 : 98);
         LibraryButton.Content = "← 返回书库";
+        OnlineChaptersButton.Visibility = _onlineSelection is not null ? Visibility.Visible : Visibility.Collapsed;
         LibrarySurface.Visibility = Visibility.Collapsed;
         ReaderSurface.Visibility = Visibility.Visible;
         StatusBar.Visibility = Visibility.Visible;
@@ -168,10 +171,12 @@ public partial class MainWindow : Window
 
     private void ShowLibraryChrome()
     {
+        HideOnlineBrowser();
         if (_isFullScreen) ToggleFullScreen();
         FinishSlideAnimation();
         ToolbarRow.Height = new GridLength(52);
         LibraryButton.Content = "书库首页";
+        OnlineChaptersButton.Visibility = Visibility.Collapsed;
         LibrarySurface.Visibility = Visibility.Visible;
         ReaderSurface.Visibility = Visibility.Collapsed;
         StatusBar.Visibility = Visibility.Collapsed;
@@ -208,7 +213,7 @@ public partial class MainWindow : Window
 
         _currentLibraryPath = Path.GetFullPath(folderPath);
         ++_shelfDisplayVersion;
-        OnlineShelfSection.Visibility = LocalLibraryHeading.Visibility = Visibility.Collapsed;
+        RecentReadingSection.Visibility = OnlineShelfSection.Visibility = LocalLibraryHeading.Visibility = Visibility.Collapsed;
         ShowLibraryChrome();
         LibraryTitle.Text = new DirectoryInfo(folderPath).Name;
         LibraryPath.Text = folderPath;
@@ -575,6 +580,12 @@ public partial class MainWindow : Window
     private async void LibraryButton_Click(object sender, RoutedEventArgs e)
     {
         await FlushOnlineProgressAsync();
+        if (_returnToOnlineBrowser && ReaderSurface.Visibility == Visibility.Visible && _onlineSelection is not null &&
+            OnlineSurface.Content is OnlineLibraryView browser)
+        {
+            ShowOnlineBrowser(browser);
+            return;
+        }
         if (LibrarySurface.Visibility == Visibility.Visible || _currentLibraryPath is null)
         {
             await ShowLibraryRootAsync();
@@ -1015,6 +1026,16 @@ public partial class MainWindow : Window
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (OnlineSurface.Visibility == Visibility.Visible)
+        {
+            if (e.Key == Key.Escape && OnlineSurface.Content is OnlineLibraryView browser)
+            {
+                browser.GoBack();
+                e.Handled = true;
+            }
+            // Search typing and chapter navigation belong to the embedded library, never the hidden reader.
+            return;
+        }
         if (LibrarySurface.Visibility == Visibility.Visible &&
             e.Key is Key.Escape or Key.Back)
         {
@@ -1186,6 +1207,8 @@ public partial class MainWindow : Window
     private async void Window_Closing(object? sender, CancelEventArgs e)
     {
         SaveLocalHistory();
+        _onlineBrowser?.Suspend();
+        _onlineDetailBrowser?.Suspend();
         _onlineCancellation.Cancel();
         _shelfSaveTimer.Stop();
         if (!_closeAfterShelfSave && _onlineSelection is not null)

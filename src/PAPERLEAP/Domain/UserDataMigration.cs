@@ -8,6 +8,7 @@ public static class UserDataMigration
         var legacy = Path.Combine(localApplicationData, "ComicAgain");
         var current = Path.Combine(localApplicationData, "PAPERLEAP");
         var marker = Path.Combine(current, ".legacy-import-complete");
+        ImportCache(legacy, current);
         if (File.Exists(marker) || !Directory.Exists(legacy)) return;
 
         Directory.CreateDirectory(current);
@@ -15,7 +16,7 @@ public static class UserDataMigration
         {
             CopyIfMissing(Path.Combine(legacy, name), Path.Combine(current, name));
         }
-        // Cache is disposable; legacy plugins must be rebuilt against the renamed contracts.
+        // Legacy plugins must be rebuilt against the renamed contracts.
         foreach (var name in new[] { "source-settings", "shelf-covers" })
         {
             var source = Path.Combine(legacy, name);
@@ -26,6 +27,21 @@ public static class UserDataMigration
             }
         }
         File.WriteAllText(marker, "PAPERLEAP user data import completed.");
+    }
+
+    private static void ImportCache(string legacy, string current)
+    {
+        var source = Path.Combine(legacy, "online-cache");
+        var marker = Path.Combine(current, ".legacy-cache-import-complete");
+        if (File.Exists(marker) || !Directory.Exists(source)) return;
+        foreach (var file in Directory.EnumerateFiles(source, "*.image"))
+        {
+            var key = Path.GetFileNameWithoutExtension(file);
+            if (key.Length != 64 || !key.All(Uri.IsHexDigit) || new FileInfo(file).Length is <= 0 or > 32 * 1024 * 1024) continue;
+            CopyIfMissing(file, Path.Combine(current, "online-cache", Path.GetFileName(file)));
+        }
+        Directory.CreateDirectory(current);
+        File.WriteAllText(marker, "Legacy image cache import completed.");
     }
 
     private static void CopyIfMissing(string source, string destination)

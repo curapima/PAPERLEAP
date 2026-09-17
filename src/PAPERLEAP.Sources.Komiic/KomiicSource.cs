@@ -1,16 +1,89 @@
+using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using PAPERLEAP.Online;
 
 namespace PAPERLEAP.Sources.Komiic;
 
-public class KomiicSource : IComicSource
+public class KomiicSource : IAccountComicSource
 {
     private readonly HttpClient _client;
+    private SourceConnectionSettings _settings = null!;
+    public SourceConnectionSettings DefaultSettings => new(Website.AbsoluteUri);
+    public SourceConnectionSettings Settings => Volatile.Read(ref _settings);
+    public string AuthorizationScheme => "Cookie";
+
+    public void Configure(SourceConnectionSettings settings)
+        => Volatile.Write(ref _settings, NormalizeSettings(settings));
+
+    private SourceConnectionSettings NormalizeSettings(SourceConnectionSettings settings)
+    {
+        settings = settings.Validate();
+        if (settings.ApiBaseUrl != Website.AbsoluteUri)
+            throw new ArgumentException("Komiic 登录信息仅允许发送到此源的原站地址；切换地区请选择另一个 Komiic 源。");
+        var value = settings.Authorization;
+        const string prefix = "komiic-access-token=";
+        if (value.StartsWith(prefix, StringComparison.Ordinal)) value = value[prefix.Length..];
+        if (value.Length > 0 && value.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '.' and not '-' and not '_'))
+            throw new ArgumentException("请只粘贴 komiic-access-token 的值，不要粘贴整段 Cookie 或其他账号信息。");
+        return settings with { Authorization = value };
+    }
+
+    private string? Cookie => Settings.Authorization.Length == 0 ? null : "komiic-access-token=" + Settings.Authorization;
+
+    public async Task<SourceConnectionSettings> LoginAsync(string email, string password, CancellationToken token)
+    {
+        if (string.IsNullOrWhiteSpace(email) || string.IsNullOrEmpty(password))
+            throw new ArgumentException("请输入 Komiic 邮箱和密码。");
+        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(Website, "api/login"))
+        { Content = JsonContent.Create(new { email = email.Trim(), password }) };
+        using var response = await _client.SendAsync(request, token).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+            throw new HttpRequestException("Komiic 登录失败，请检查邮箱、密码及邮箱验证状态（HTTP " + (int)response.StatusCode + "）。", null, response.StatusCode);
+        if (response.Headers.TryGetValues("Set-Cookie", out var cookies))
+        {
+            // Komiic clears older host/domain cookies before issuing the new token.
+            // Apply every header in order, respecting domain, path and expiration.
+            var cookieJar = new CookieContainer();
+            var loginUri = new Uri(Website, "api/login");
+            try
+            {
+                foreach (var header in cookies) cookieJar.SetCookies(loginUri, header);
+            }
+            catch (CookieException)
+            { throw new InvalidDataException("原站返回的登录 Cookie 格式异常，请稍后重试。"); }
+            var cookie = cookieJar.GetCookies(new Uri(Website, "api/query"))["komiic-access-token"];
+            if (cookie is { Expired: false, Value.Length: > 0 })
+                return NormalizeSettings(DefaultSettings with { Authorization = cookie.Value });
+        }
+        throw new InvalidDataException("原站未返回登录凭据，请在浏览器登录后导入 komiic-access-token。");
+    }
+
+    public async Task<SourceImageQuota> GetQuotaAsync(SourceConnectionSettings settings, CancellationToken token)
+    {
+        settings = NormalizeSettings(settings);
+        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(Website, "api/query"))
+        {
+            Content = JsonContent.Create(new { operationName = "getImageLimit", variables = new { },
+                query = "query getImageLimit { getImageLimit { limit usage resetInSeconds } }" })
+        };
+        if (settings.Authorization.Length > 0)
+            request.Headers.Add("Cookie", "komiic-access-token=" + settings.Authorization);
+        using var response = await _client.SendAsync(request, token).ConfigureAwait(false);
+        OnlineImageCache.ThrowForStatus(response);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token).ConfigureAwait(false));
+        if (!json.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object ||
+            !data.TryGetProperty("getImageLimit", out var quota) || quota.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("无法读取账户额度，请重新登录或在原站查看。");
+        static int Number(JsonElement value, string name) => int.TryParse(Text(value, name),
+            System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var number) && number >= 0
+            ? number : throw new InvalidDataException("Komiic 额度数据格式异常。");
+        return new(Number(quota, "limit"), Number(quota, "usage"), Number(quota, "resetInSeconds"));
+    }
     public string Id { get; }
     public string Name { get; }
     public Uri Website { get; }
-    public KomiicSource() : this(new HttpClient()) { }
+    public KomiicSource() : this(ComicHttpClient.Create()) { }
     public KomiicSource(HttpClient client)
         : this(client, "komiic", "Komiic", new Uri("https://komiic.com/")) { }
 
@@ -19,6 +92,7 @@ public class KomiicSource : IComicSource
         Id = id;
         Name = name;
         Website = website;
+        _settings = DefaultSettings;
         _client = client;
         _client.BaseAddress = Website;
         _client.Timeout = TimeSpan.FromSeconds(20);
@@ -67,6 +141,7 @@ public class KomiicSource : IComicSource
         {
             ["Referer"] = $"{Website}comic/{Uri.EscapeDataString(comicId)}/chapter/{Uri.EscapeDataString(chapterId)}"
         };
+        if (Cookie is { } cookie) headers["Cookie"] = cookie;
         var pages = result.RootElement.GetProperty("data").GetProperty("imagesByChapterId").EnumerateArray()
             .Select(p => new OnlinePage(Text(p, "id"), new Uri(Website, "api/image/" + Uri.EscapeDataString(Text(p, "kid"))),
                 p.GetProperty("width").GetInt32(), p.GetProperty("height").GetInt32(), headers)).ToArray();
@@ -89,8 +164,10 @@ public class KomiicSource : IComicSource
     {
         try
         {
-            using var response = await _client.PostAsJsonAsync("api/query", new { operationName, query, variables }, cancellationToken)
-                .ConfigureAwait(false);
+            using var request = new HttpRequestMessage(HttpMethod.Post, "api/query")
+            { Content = JsonContent.Create(new { operationName, query, variables }) };
+            if (Cookie is { } cookie) request.Headers.Add("Cookie", cookie);
+            using var response = await _client.SendAsync(request, cancellationToken).ConfigureAwait(false);
             OnlineImageCache.ThrowForStatus(response);
             await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
             var json = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);

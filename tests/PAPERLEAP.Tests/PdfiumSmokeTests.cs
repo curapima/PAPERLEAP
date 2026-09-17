@@ -8,6 +8,49 @@ namespace PAPERLEAP.Tests;
 public sealed class PdfiumSmokeTests
 {
     [Fact]
+    public async Task ShutdownWaitsForOpenDocumentsAndAllowsSubsequentReinitialization()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"paperleap-shutdown-{Guid.NewGuid():N}.pdf");
+        try
+        {
+            await File.WriteAllBytesAsync(path, CreateMinimalPdf());
+            using (var document = PdfiumDocument.Open(path))
+            {
+                PdfiumRuntime.Shutdown();
+                Assert.Equal(200, (await document.RenderAsync(RenderRequest.FullPage(0, 200), default)).Width);
+                document.Dispose();
+            }
+            using var reopened = PdfiumDocument.Open(path);
+            Assert.Equal(300, (await reopened.RenderAsync(RenderRequest.FullPage(0, 200), default)).Height);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task ConcurrentDocumentsRenderMetadataAndDisposeWithoutNativeRaces()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"paperleap-concurrent-{Guid.NewGuid():N}.pdf");
+        try
+        {
+            await File.WriteAllBytesAsync(path, CreateMultipagePdf([(200, 300), (400, 500)]));
+            await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(async () =>
+            {
+                for (var pass = 0; pass < 4; pass++)
+                {
+                    using var document = PdfiumDocument.Open(path);
+                    var warm = document.WarmPageMetadataAsync(1, default);
+                    var page = await document.RenderAsync(RenderRequest.FullPage(1, 200), default);
+                    Assert.Equal(200, page.Width);
+                    Assert.Equal(250, page.Height);
+                    await warm;
+                    Assert.Equal(400, document.GetPageSize(1).Width);
+                }
+            })));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public async Task OpensAndRendersARealPdfPage()
     {
         var path = Path.Combine(Path.GetTempPath(), $"paperleap-smoke-{Guid.NewGuid():N}.pdf");
