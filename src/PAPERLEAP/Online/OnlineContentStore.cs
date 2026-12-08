@@ -86,6 +86,28 @@ public sealed class OnlineContentStore(OnlineImageCache cache)
         }
     }
 
+    public async Task PrefetchChapterImagesAsync(
+        IComicSource source,
+        string comicId,
+        string chapterId,
+        CancellationToken token)
+    {
+        var pages = await GetPagesAsync(source, comicId, chapterId, token).ConfigureAwait(false);
+        await PrefetchPagesAsync(source.Id, pages, token).ConfigureAwait(false);
+    }
+
+    public async Task PrefetchPagesAsync(
+        string sourceId,
+        IReadOnlyList<OnlinePage> pages,
+        CancellationToken token)
+    {
+        foreach (var page in pages)
+        {
+            token.ThrowIfCancellationRequested();
+            await cache.GetAsync(sourceId, page, token).ConfigureAwait(false);
+        }
+    }
+
     private async Task<T?> ReadAsync<T>(string key, CancellationToken token) where T : class
     {
         if (_memoryCache.TryGetValue(key, out var cached) && cached is T typed)

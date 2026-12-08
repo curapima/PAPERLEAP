@@ -164,6 +164,46 @@ public sealed class OnlineImageTests
     }
 
     [Fact]
+    public async Task ConcurrentDownloads_AreBoundedAndStartedAtIntervals()
+    {
+        using var folder = new TestFolder();
+        var starts = new System.Collections.Concurrent.ConcurrentQueue<DateTimeOffset>();
+        using var cache = new OnlineImageCache(folder.Path, new StubHandler(async (_, token) =>
+        {
+            starts.Enqueue(DateTimeOffset.UtcNow);
+            await Task.Delay(80, token);
+            return Bytes([1, 2, 3]);
+        }));
+
+        await Task.WhenAll(Enumerable.Range(0, 5)
+            .Select(index => cache.GetAsync("test", Page(index.ToString()), default)));
+
+        var ordered = starts.Order().ToArray();
+        Assert.Equal(5, ordered.Length);
+        Assert.All(ordered.Zip(ordered.Skip(1)), pair =>
+            Assert.True(pair.Second - pair.First >= TimeSpan.FromMilliseconds(300)));
+    }
+
+    [Fact]
+    public async Task PrefetchPagesAsync_CachesEveryPageInOrder()
+    {
+        using var folder = new TestFolder();
+        var requestedPages = new List<string>();
+        using var cache = new OnlineImageCache(folder.Path, new StubHandler((request, _) =>
+        {
+            requestedPages.Add(request.RequestUri!.AbsolutePath);
+            return Task.FromResult(Bytes([1, 2, 3]));
+        }));
+        var content = new OnlineContentStore(cache);
+        var pages = Enumerable.Range(0, 3).Select(index => Page(index.ToString())).ToArray();
+
+        await content.PrefetchPagesAsync("test", pages, default);
+
+        Assert.Equal(new[] { "/0", "/1", "/2" }, requestedPages);
+        Assert.Equal(3, Directory.GetFiles(folder.Path, "*.image").Length);
+    }
+
+    [Fact]
     public async Task HtmlResponseIsRejectedAndBudgetIsEnforced()
     {
         using var folder = new TestFolder();

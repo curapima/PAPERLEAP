@@ -1,3 +1,4 @@
+using System.Net.Http;
 using System.Windows;
 using System.Windows.Threading;
 using PAPERLEAP.Online;
@@ -47,6 +48,7 @@ public partial class MainWindow
     private OnlineLibraryView? _onlineBrowser;
     private OnlineLibraryView? _onlineDetailBrowser;
     private bool _returnToOnlineBrowser;
+    private CancellationTokenSource? _onlineChapterPrefetchCancellation;
 
     private async void OnlineButton_Click(object sender, RoutedEventArgs e)
     {
@@ -159,6 +161,7 @@ public partial class MainWindow
         if (_onlineSelection is not { } current) return;
         var index = current.ChapterIndex + offset;
         if ((uint)index >= (uint)current.Chapters.Count) return;
+        CancelOnlineChapterPrefetch();
         _isSwitchingBook = true;
         _viewModel.ReportStatus("正在打开" + (offset > 0 ? "下一章…" : "上一章…"));
         ShowToast(offset > 0 ? "正在加载下一章…" : "正在加载上一章…", 2000);
@@ -180,5 +183,53 @@ public partial class MainWindow
             ShowToast($"切换章节失败：{OnlineImageCache.DescribeError(exception)}", 3400);
         }
         finally { _isSwitchingBook = false; }
+    }
+
+    private void StartOnlineChapterPrefetch()
+    {
+        if (_onlineSelection is not { } selection || _onlineContent is null) return;
+        CancelOnlineChapterPrefetch();
+        var cancellation = _onlineChapterPrefetchCancellation = new CancellationTokenSource();
+        _ = PrefetchOnlineChaptersAsync(selection, cancellation);
+    }
+
+    private void CancelOnlineChapterPrefetch()
+    {
+        var cancellation = _onlineChapterPrefetchCancellation;
+        _onlineChapterPrefetchCancellation = null;
+        cancellation?.Cancel();
+    }
+
+    private async Task PrefetchOnlineChaptersAsync(
+        OnlineSelection selection,
+        CancellationTokenSource cancellation)
+    {
+        var token = cancellation.Token;
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
+            await _onlineContent!.PrefetchPagesAsync(selection.Source.Id, selection.Pages, token).ConfigureAwait(false);
+
+            foreach (var index in new[] { selection.ChapterIndex - 1, selection.ChapterIndex + 1 })
+            {
+                if ((uint)index >= (uint)selection.Chapters.Count) continue;
+                await _onlineContent.PrefetchChapterImagesAsync(
+                    selection.Source,
+                    selection.Comic.Id,
+                    selection.Chapters[index].Id,
+                    token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception exception) when (exception is HttpRequestException or IOException or InvalidDataException) { }
+        finally
+        {
+            if (ReferenceEquals(_onlineChapterPrefetchCancellation, cancellation))
+            {
+                _onlineChapterPrefetchCancellation = null;
+            }
+
+            cancellation.Dispose();
+        }
     }
 }
