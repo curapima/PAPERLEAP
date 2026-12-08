@@ -45,12 +45,14 @@ public sealed class PageSlotViewModel : ObservableObject
         {
             if (!SetProperty(ref _loadError, value)) return;
             RaisePropertyChanged(nameof(IsLoading));
+            RaisePropertyChanged(nameof(HasError));
             RaisePropertyChanged(nameof(LoadingText));
         }
     }
 
     public bool IsLoading => Image is null && LoadError is null;
-    public string LoadingText => LoadError is null ? "正在加载页面…" : "加载失败，按 F5 重试";
+    public bool HasError => LoadError is not null;
+    public string LoadingText => LoadError is null ? "正在加载页面…" : "页面加载失败";
 
     public double DisplayWidth
     {

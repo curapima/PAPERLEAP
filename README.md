@@ -85,6 +85,8 @@ PAPERLEAP 原名 ComicAgain。首次启动会从 `%LOCALAPPDATA%\ComicAgain` 导
 
 全屏时点击中央区域显示或收起工具栏，点击两侧翻页。更多说明见[完整使用指南](docs/user-guide.md)。
 
+支持 Xbox / XInput 手柄，通过 USB、蓝牙或无线适配器连接后自动识别，无需键盘映射。`LB / RB` 前后翻页，方向键在书库中选择、阅读时左右翻页，`A` 确认 / 下一页，`B` 返回，摇杆滚动，`LT / RT` 缩放，`Menu` 全屏；完整映射见[手柄操作](docs/user-guide.md#xbox-手柄)。窗口顶部显示连接状态，切换到其他程序或打开对话框时暂停手柄响应。
+
 ## 开发与构建
 
 需要 Windows 10 / 11 与 .NET 8 SDK。

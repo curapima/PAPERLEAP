@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:controls="clr-namespace:PAPERLEAP.Controls"
         mc:Ignorable="d"
         Title="{Binding Title}"
         Icon="/PAPERLEAP;component/Assets/app.ico"
@@ -17,10 +18,16 @@
         Background="{StaticResource AppBackground}"
         Foreground="{StaticResource PrimaryText}"
         AllowDrop="True"
+        DragEnter="Window_DragEnter"
+        DragOver="Window_DragOver"
+        DragLeave="Window_DragLeave"
         Drop="Window_Drop"
         PreviewKeyDown="Window_PreviewKeyDown"
+        PreviewMouseDown="Window_PreviewMouseDown"
         PreviewMouseWheel="Window_PreviewMouseWheel"
         StateChanged="Window_StateChanged"
+        LocationChanged="Window_BoundsChanged"
+        SizeChanged="Window_BoundsChanged"
         Closing="Window_Closing">
   <WindowChrome.WindowChrome>
     <WindowChrome CaptionHeight="52"
@@ -32,6 +39,10 @@
 
   <Window.Resources>
     <Thickness x:Key="ReaderPageMargin">6</Thickness>
+    <SolidColorBrush x:Key="ReaderCanvasBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="ReaderCardBackground" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="ReaderCardBorder" Color="#1F000000" />
+    <SolidColorBrush x:Key="ReaderCardText" Color="#9A9A9A" />
 
     <ItemsPanelTemplate x:Key="HorizontalPagesPanel">
       <StackPanel Orientation="Horizontal" />
@@ -48,12 +59,13 @@
     <!-- 阅读页卡片 -->
     <DataTemplate x:Key="ReaderPageTemplate">
       <Border Margin="{DynamicResource ReaderPageMargin}"
-              Background="White"
-              BorderBrush="#1F000000"
+              Background="{DynamicResource ReaderCardBackground}"
+              BorderBrush="{DynamicResource ReaderCardBorder}"
               BorderThickness="1"
               CornerRadius="3"
               CacheMode="BitmapCache">
-        <Grid Width="{Binding DisplayWidth}" Height="{Binding DisplayHeight}" Background="White">
+        <Grid Width="{Binding DisplayWidth}" Height="{Binding DisplayHeight}"
+              Background="{DynamicResource ReaderCardBackground}">
           <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
             <StackPanel.Style>
               <Style TargetType="StackPanel">
@@ -65,24 +77,49 @@
                 </Style.Triggers>
               </Style>
             </StackPanel.Style>
-            <TextBlock HorizontalAlignment="Center" Foreground="#9A9A9A"
-                       FontSize="11.5" Text="{Binding LoadingText}" ToolTip="{Binding LoadError}" />
-            <ProgressBar Width="96" Height="2" Margin="0,10,0,0" IsIndeterminate="{Binding IsLoading}" />
+            <TextBlock HorizontalAlignment="Center" Foreground="{DynamicResource ReaderCardText}"
+                       FontSize="12" Text="{Binding LoadingText}" ToolTip="{Binding LoadError}" />
+            <ProgressBar Width="96" Height="2" Margin="0,10,0,0" IsIndeterminate="{Binding IsLoading}">
+              <ProgressBar.Style>
+                <Style TargetType="ProgressBar" BasedOn="{StaticResource {x:Type ProgressBar}}">
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding HasError}" Value="True">
+                      <Setter Property="Visibility" Value="Collapsed" />
+                    </DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </ProgressBar.Style>
+            </ProgressBar>
+            <Button Margin="0,12,0,0" Padding="14,6" Content="重新加载" Click="RetryPageButton_Click">
+              <Button.Style>
+                <Style TargetType="Button" BasedOn="{StaticResource OutlinedButton}">
+                  <Setter Property="Visibility" Value="Collapsed" />
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding HasError}" Value="True">
+                      <Setter Property="Visibility" Value="Visible" />
+                    </DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </Button.Style>
+            </Button>
           </StackPanel>
           <Image Source="{Binding Image}" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality" />
         </Grid>
       </Border>
     </DataTemplate>
 
-    <!-- 书库卡片按钮：hover 上浮 -->
-    <!-- 书库条目：无框悬浮封面 + 书脊渐变 + hover 加深投影/封面轻放大 -->
+    <!-- 书库条目：无框悬浮封面 + 书脊渐变 + hover 加深投影/封面轻放大 + 右键菜单 -->
     <DataTemplate x:Key="LibraryItemTemplate">
       <Button Style="{StaticResource LibraryCardButton}"
-              ToolTip="{Binding FullPath}" Click="LibraryItem_Click">
+              ToolTip="{Binding FullPath}" Click="LibraryItem_Click"
+              ContextMenuOpening="LibraryItem_ContextMenuOpening">
+        <Button.ContextMenu>
+          <ContextMenu />
+        </Button.ContextMenu>
         <StackPanel>
           <Grid Height="272" Margin="0,0,0,12">
             <Border x:Name="BookCover" Background="#F4F4F4" CornerRadius="6" ClipToBounds="True"
-                    BorderBrush="#16000000" BorderThickness="1" CacheMode="BitmapCache">
+                    BorderBrush="#16000000" BorderThickness="1">
               <Grid>
                 <Path Width="30" Height="30" HorizontalAlignment="Center" VerticalAlignment="Center"
                       Style="{StaticResource IconPath}" Data="{StaticResource IconBook}" Stroke="#C9C9C9" />
@@ -100,22 +137,11 @@
                   </Border.Background>
                 </Border>
                 <Border Width="1" HorizontalAlignment="Left" Margin="6,0,0,0" Background="#0DFFFFFF" />
-                <ProgressBar Height="4" VerticalAlignment="Bottom" Minimum="0" Maximum="100"
-                             Value="{Binding ProgressPercent, Mode=OneWay}" ToolTip="{Binding ProgressLabel}"
-                             Foreground="#42A68A" Background="#44000000" BorderThickness="0">
-                  <ProgressBar.Template>
-                    <ControlTemplate TargetType="ProgressBar">
-                      <Grid SnapsToDevicePixels="True" ClipToBounds="True">
-                        <Border x:Name="PART_Track" Background="{TemplateBinding Background}" />
-                        <Border x:Name="PART_Indicator" HorizontalAlignment="Left"
-                                Background="{TemplateBinding Foreground}" />
-                      </Grid>
-                    </ControlTemplate>
-                  </ProgressBar.Template>
-                </ProgressBar>
+                <ProgressBar VerticalAlignment="Bottom" Style="{StaticResource CoverProgressBar}"
+                             Value="{Binding ProgressPercent, Mode=OneWay}" ToolTip="{Binding ProgressLabel}" />
                 <Border x:Name="LastReadBadge" Visibility="Collapsed" VerticalAlignment="Top"
-                        HorizontalAlignment="Left" Margin="8" Padding="7,3" CornerRadius="4" Background="#DD247B64">
-                  <TextBlock Text="上次阅读" Foreground="White" FontSize="11" />
+                        HorizontalAlignment="Left" Margin="8" Padding="7,3" CornerRadius="5" Background="#E0247B64">
+                  <TextBlock Text="上次阅读" Foreground="White" FontSize="10.5" FontWeight="SemiBold" />
                 </Border>
               </Grid>
             </Border>
@@ -125,7 +151,7 @@
               <Border Margin="6,4,6,4" Background="#FFFFFF" CornerRadius="6"
                       BorderBrush="#E2E2E2" BorderThickness="1" />
               <Border Margin="0,0,12,0" Background="#FAFAFA" CornerRadius="6" BorderBrush="#E4E4E4"
-                      BorderThickness="1" ClipToBounds="True" CacheMode="BitmapCache">
+                      BorderThickness="1" ClipToBounds="True">
                 <Grid>
                   <Path Width="30" Height="30" HorizontalAlignment="Center" VerticalAlignment="Center"
                         Style="{StaticResource IconPath}" Data="{StaticResource IconBook}" Stroke="#C9C9C9" />
@@ -182,48 +208,144 @@
     </DataTemplate>
 
     <DataTemplate x:Key="RecentReadingTemplate">
-      <Button Style="{StaticResource LibraryCardButton}" Click="RecentRead_Click" ToolTip="{Binding ProgressLabel}">
+      <Button Style="{StaticResource LibraryCardButton}" Click="RecentRead_Click" ToolTip="{Binding ProgressLabel}"
+              ContextMenuOpening="RecentItem_ContextMenuOpening">
+        <Button.ContextMenu>
+          <ContextMenu />
+        </Button.ContextMenu>
         <StackPanel>
           <Border Height="272" Background="#EEEEEE" CornerRadius="6" ClipToBounds="True" BorderBrush="#16000000" BorderThickness="1">
             <Grid>
-              <Path Width="30" Height="30" Style="{StaticResource IconPath}" Data="{StaticResource IconBook}" Stroke="#C9C9C9"/>
-              <Image Source="{Binding Cover}" Stretch="UniformToFill"/>
+              <Path Width="30" Height="30" Style="{StaticResource IconPath}" Data="{StaticResource IconBook}" Stroke="#C9C9C9" />
+              <Image Source="{Binding Cover}" Stretch="UniformToFill" RenderTransformOrigin="0.5,0.5">
+                <Image.RenderTransform>
+                  <ScaleTransform x:Name="RecentCoverZoom" ScaleX="1" ScaleY="1" />
+                </Image.RenderTransform>
+              </Image>
               <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="10" Background="#EFFFFFFF" CornerRadius="5" Padding="7,3">
-                <TextBlock Text="{Binding SourceLabel}" FontSize="10"/>
+                <TextBlock Text="{Binding SourceLabel}" FontSize="10" FontWeight="Medium" />
               </Border>
+              <ProgressBar VerticalAlignment="Bottom" Style="{StaticResource CoverProgressBar}"
+                           Value="{Binding ProgressPercent, Mode=OneWay}" />
             </Grid>
           </Border>
-          <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Margin="1,12,0,0" TextTrimming="CharacterEllipsis"/>
-          <TextBlock Text="{Binding ProgressLabel}" Foreground="#777777" FontSize="11" Margin="1,5,0,0" TextTrimming="CharacterEllipsis"/>
+          <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Margin="1,12,0,0" TextTrimming="CharacterEllipsis" />
+          <TextBlock Text="{Binding ProgressLabel}" Foreground="#777777" FontSize="11" Margin="1,5,0,0" TextTrimming="CharacterEllipsis" />
         </StackPanel>
       </Button>
+      <DataTemplate.Triggers>
+        <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=Button}}" Value="True">
+          <DataTrigger.EnterActions>
+            <BeginStoryboard>
+              <Storyboard>
+                <DoubleAnimation Storyboard.TargetName="RecentCoverZoom" Storyboard.TargetProperty="ScaleX" To="1.04" Duration="0:0:0.28">
+                  <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
+                </DoubleAnimation>
+                <DoubleAnimation Storyboard.TargetName="RecentCoverZoom" Storyboard.TargetProperty="ScaleY" To="1.04" Duration="0:0:0.28">
+                  <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
+                </DoubleAnimation>
+              </Storyboard>
+            </BeginStoryboard>
+          </DataTrigger.EnterActions>
+          <DataTrigger.ExitActions>
+            <BeginStoryboard>
+              <Storyboard>
+                <DoubleAnimation Storyboard.TargetName="RecentCoverZoom" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.3">
+                  <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
+                </DoubleAnimation>
+                <DoubleAnimation Storyboard.TargetName="RecentCoverZoom" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.3">
+                  <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
+                </DoubleAnimation>
+              </Storyboard>
+            </BeginStoryboard>
+          </DataTrigger.ExitActions>
+        </DataTrigger>
+      </DataTemplate.Triggers>
     </DataTemplate>
 
     <DataTemplate x:Key="OnlineShelfTemplate">
-      <StackPanel Width="196" Margin="0,0,24,28">
-        <Button Style="{StaticResource LibraryCardButton}" Margin="0" Click="ShelfRead_Click" ToolTip="{Binding ProgressLabel}">
-          <StackPanel>
-            <Border Height="272" Background="#EEEEEE" CornerRadius="6" ClipToBounds="True">
-              <Grid>
-                <Path Width="30" Height="30" Style="{StaticResource IconPath}" Data="{StaticResource IconBook}" Stroke="#BBBBBB"/>
-                <Image Source="{Binding Cover}" Stretch="UniformToFill"/>
-                <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="10" Background="#EFFFFFFF" CornerRadius="5" Padding="7,3">
-                  <TextBlock Text="{Binding SourceName}" FontSize="10"/>
-                </Border>
-              </Grid>
-            </Border>
-            <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Margin="1,12,0,0" TextTrimming="CharacterEllipsis"/>
-            <TextBlock Text="{Binding ProgressLabel}" Foreground="#777777" FontSize="11" Margin="1,5,0,0" TextTrimming="CharacterEllipsis"/>
-          </StackPanel>
-        </Button>
-        <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
-          <Button Content="{Binding ReadLabel}" Click="ShelfRead_Click" Style="{StaticResource PrimaryButton}" Padding="10,7" FontSize="11" Margin="0"/>
-          <Button Content="选章节" Click="ShelfChapters_Click" Padding="8,7" FontSize="11"/>
-          <Button Content="移出" Click="ShelfRemove_Click" Padding="6,7" FontSize="11" Foreground="#888888" ToolTip="移出书架，保留阅读进度">
-            <Button.Style><Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding Entry.IsOnShelf}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></Button.Style>
+      <StackPanel x:Name="ShelfCardRoot" Width="196" Margin="0,0,24,28"
+                  ContextMenuOpening="ShelfItem_ContextMenuOpening">
+        <StackPanel.ContextMenu>
+          <ContextMenu />
+        </StackPanel.ContextMenu>
+        <Grid>
+          <Button Style="{StaticResource LibraryCardButton}" Margin="0" Click="ShelfRead_Click" ToolTip="{Binding ProgressLabel}">
+            <StackPanel>
+              <Border Height="272" Background="#EEEEEE" CornerRadius="6" ClipToBounds="True" BorderBrush="#16000000" BorderThickness="1">
+                <Grid>
+                  <Path Width="30" Height="30" Style="{StaticResource IconPath}" Data="{StaticResource IconBook}" Stroke="#BBBBBB" />
+                  <Image Source="{Binding Cover}" Stretch="UniformToFill" RenderTransformOrigin="0.5,0.5">
+                    <Image.RenderTransform>
+                      <ScaleTransform x:Name="ShelfCoverZoom" ScaleX="1" ScaleY="1" />
+                    </Image.RenderTransform>
+                  </Image>
+                  <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="10" Background="#EFFFFFFF" CornerRadius="5" Padding="7,3">
+                    <TextBlock Text="{Binding SourceName}" FontSize="10" FontWeight="Medium" />
+                  </Border>
+                  <ProgressBar VerticalAlignment="Bottom" Style="{StaticResource CoverProgressBar}"
+                               Value="{Binding ProgressPercent, Mode=OneWay}" />
+                </Grid>
+              </Border>
+              <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Margin="1,12,0,0" TextTrimming="CharacterEllipsis" />
+              <TextBlock Text="{Binding ProgressLabel}" Foreground="#777777" FontSize="11" Margin="1,5,0,0" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
           </Button>
-        </StackPanel>
+          <Button x:Name="ShelfCardRemoveButton" Width="26" Height="26" Padding="0" Margin="0,8,8,0"
+                  HorizontalAlignment="Right" VerticalAlignment="Top"
+                  Click="ShelfRemove_Click" ToolTip="移出书架，保留阅读进度"
+                  Background="#E6FFFFFF" Opacity="0">
+            <Button.Style>
+              <Style TargetType="Button" BasedOn="{StaticResource ToolbarButton}">
+                <Setter Property="Visibility" Value="Collapsed" />
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding Entry.IsOnShelf}" Value="True">
+                    <Setter Property="Visibility" Value="Visible" />
+                  </DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </Button.Style>
+            <Path Width="9" Height="9" Style="{StaticResource IconPath}" Data="{StaticResource IconWinClose}" Stroke="#555555" />
+          </Button>
+        </Grid>
+        <Grid Margin="0,10,0,0">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+          </Grid.ColumnDefinitions>
+          <Button Content="{Binding ReadLabel}" Click="ShelfRead_Click" Style="{StaticResource PrimaryButton}" Padding="10,7" FontSize="11" Margin="0" />
+          <Button Grid.Column="1" Content="选章节" Click="ShelfChapters_Click" Style="{StaticResource OutlinedButton}" Padding="10,6" FontSize="11" Margin="6,0,0,0" />
+        </Grid>
       </StackPanel>
+      <DataTemplate.Triggers>
+        <Trigger SourceName="ShelfCardRoot" Property="IsMouseOver" Value="True">
+          <Setter TargetName="ShelfCardRemoveButton" Property="Opacity" Value="1" />
+          <Trigger.EnterActions>
+            <BeginStoryboard>
+              <Storyboard>
+                <DoubleAnimation Storyboard.TargetName="ShelfCoverZoom" Storyboard.TargetProperty="ScaleX" To="1.04" Duration="0:0:0.28">
+                  <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
+                </DoubleAnimation>
+                <DoubleAnimation Storyboard.TargetName="ShelfCoverZoom" Storyboard.TargetProperty="ScaleY" To="1.04" Duration="0:0:0.28">
+                  <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
+                </DoubleAnimation>
+              </Storyboard>
+            </BeginStoryboard>
+          </Trigger.EnterActions>
+          <Trigger.ExitActions>
+            <BeginStoryboard>
+              <Storyboard>
+                <DoubleAnimation Storyboard.TargetName="ShelfCoverZoom" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.3">
+                  <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
+                </DoubleAnimation>
+                <DoubleAnimation Storyboard.TargetName="ShelfCoverZoom" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.3">
+                  <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
+                </DoubleAnimation>
+              </Storyboard>
+            </BeginStoryboard>
+          </Trigger.ExitActions>
+        </Trigger>
+      </DataTemplate.Triggers>
     </DataTemplate>
   </Window.Resources>
 
@@ -275,14 +397,38 @@
               <Button x:Name="LibraryButton" Content="书库" Click="LibraryButton_Click"
                       WindowChrome.IsHitTestVisibleInChrome="True" />
               <Button x:Name="OnlineChaptersButton" Content="章节目录" Click="OnlineChapters_Click" Visibility="Collapsed"
-                      WindowChrome.IsHitTestVisibleInChrome="True"/>
-              <Button Content="在线书库" Click="OnlineButton_Click" ToolTip="浏览在线书库"
                       WindowChrome.IsHitTestVisibleInChrome="True" />
+              <Button x:Name="OnlineNavButton" Content="在线书库" Click="OnlineButton_Click" ToolTip="浏览在线书库"
+                      WindowChrome.IsHitTestVisibleInChrome="True" />
+              <Button x:Name="ResumeReadingButton" Visibility="Collapsed" Click="ResumeReadingButton_Click"
+                      Margin="6,0,0,0" Padding="11,6" Style="{StaticResource OutlinedButton}"
+                      ToolTip="回到正在阅读的漫画" WindowChrome.IsHitTestVisibleInChrome="True">
+                <StackPanel Orientation="Horizontal">
+                  <Path Width="8" Height="8" Margin="0,0,6,0" VerticalAlignment="Center"
+                        Style="{StaticResource IconPath}" Data="{StaticResource IconPlay}" Stroke="{StaticResource PrimaryText}" />
+                  <TextBlock Text="回到阅读" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
             </StackPanel>
 
-            <TextBlock Grid.Column="1" Margin="24,0" VerticalAlignment="Center" HorizontalAlignment="Center"
-                       MaxWidth="460" Foreground="{StaticResource MutedText}" FontSize="11.5"
-                       Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
+            <Grid Grid.Column="1" Margin="16,0" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="460">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+              </Grid.ColumnDefinitions>
+              <TextBlock Foreground="{StaticResource MutedText}" FontSize="11.5" VerticalAlignment="Center"
+                         Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
+              <Border x:Name="GamepadStatusBadge" Grid.Column="1" Visibility="Collapsed" Margin="10,0,0,0" Padding="8,3"
+                      CornerRadius="10" Background="#EEF7F4" BorderBrush="#CBE5DC" BorderThickness="1"
+                      VerticalAlignment="Center" WindowChrome.IsHitTestVisibleInChrome="True"
+                      ToolTip="Xbox：LB/RB 前后翻页 · 方向键选择/翻页 · A 确认/下一页 · B 返回&#10;摇杆滚动 · LT/RT 缩放 · Menu 全屏 · View 工具栏 · X 重试 · Y 单双页">
+                <StackPanel Orientation="Horizontal">
+                  <Ellipse Width="6" Height="6" Fill="#2D9B7A" Margin="0,0,5,0" VerticalAlignment="Center" />
+                  <TextBlock x:Name="GamepadStatus" Text="Xbox 未连接" FontSize="10" FontWeight="Medium"
+                             Foreground="#216E57" VerticalAlignment="Center" />
+                </StackPanel>
+              </Border>
+            </Grid>
 
             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
               <Button Click="AddLibraryButton_Click" ToolTip="添加书库文件夹"
@@ -295,7 +441,7 @@
                 </StackPanel>
               </Button>
               <Button Style="{StaticResource PrimaryButton}" Margin="6,0,0,0" Padding="14,7"
-                      Click="OpenButton_Click" Content="打开漫画"
+                      Click="OpenButton_Click" Content="打开漫画" ToolTip="打开本地漫画（Ctrl + O）"
                       WindowChrome.IsHitTestVisibleInChrome="True" />
               <Border Style="{StaticResource Divider}" Margin="12,0,8,0" />
               <Button Style="{StaticResource CaptionButton}" Click="MinimizeButton_Click" ToolTip="最小化"
@@ -313,48 +459,92 @@
             </StackPanel>
           </Grid>
 
-          <!-- 阅读工具栏 -->
+          <!-- 阅读工具栏（全屏时复用于顶边浮层） -->
           <Border Grid.Row="1" Background="#FBFBFB"
                   BorderBrush="{StaticResource SubtleBorder}" BorderThickness="0,1,0,0">
-            <Grid Margin="16,0">
+            <Grid Margin="14,0">
               <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <!-- 全屏专属上下文区：返回 + 书名 -->
+                <StackPanel x:Name="FullscreenLeftGroup" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
+                  <Button Style="{StaticResource IconButton}" Click="FullscreenBackToLibrary_Click"
+                          ToolTip="退出全屏并返回书库">
+                    <Path Width="13" Height="13" Style="{StaticResource IconPath}" Data="{StaticResource IconArrowLeft}"
+                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                  </Button>
+                  <TextBlock Margin="6,0,2,0" MaxWidth="200" VerticalAlignment="Center"
+                             FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource PrimaryText}"
+                             Text="{Binding DisplayTitle}" TextTrimming="CharacterEllipsis" />
+                  <Border Style="{StaticResource Divider}" Margin="10,0" />
+                </StackPanel>
+
                 <Border x:Name="ReaderModeOptions" Padding="2" Background="#EFEFEF" CornerRadius="9">
                   <StackPanel Orientation="Horizontal">
-                    <RadioButton GroupName="ReaderMode" Style="{StaticResource SegmentButton}"
-                                 Click="SinglePageButton_Click" Content="单页" ToolTip="单页阅读" />
-                    <RadioButton GroupName="ReaderMode" Style="{StaticResource SegmentButton}"
-                                 IsChecked="True" Click="DoublePageButton_Click" Content="双页" ToolTip="双页阅读" />
+                    <RadioButton x:Name="SinglePageOption" GroupName="ReaderMode" Style="{StaticResource SegmentButton}"
+                                 Click="SinglePageButton_Click" Content="单页" ToolTip="单页阅读（M）" />
+                    <RadioButton x:Name="DoublePageOption" GroupName="ReaderMode" Style="{StaticResource SegmentButton}"
+                                 IsChecked="True" Click="DoublePageButton_Click" Content="双页" ToolTip="双页阅读（M）" />
                   </StackPanel>
                 </Border>
                 <CheckBox x:Name="RightToLeftOption" Style="{StaticResource OptionChip}" Content="日漫 RTL"
                           IsChecked="{Binding RightToLeft}" Click="LayoutOption_Click"
-                          ToolTip="日漫：点击左侧或按 ← 进入下一页；普通顺序：点击右侧或按 → 进入下一页" />
+                          ToolTip="日漫从右到左（R）：点击左侧或按 ← 下一页；普通模式右侧或 → 下一页" />
                 <CheckBox x:Name="KeepCoverOption" Style="{StaticResource OptionChip}" Content="封面单独"
-                          IsChecked="{Binding KeepCoverSingle}" Click="LayoutOption_Click" />
+                          IsChecked="{Binding KeepCoverSingle}" Click="LayoutOption_Click"
+                          ToolTip="双页模式下将第 1 页作为单独封面（C）" />
               </StackPanel>
 
               <StackPanel x:Name="ReaderToolbarRight" HorizontalAlignment="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                <ComboBox x:Name="FitModeCombo" Width="112" Height="32" SelectedIndex="0" SelectionChanged="FitModeCombo_SelectionChanged">
+                <Button x:Name="ReaderDrawerButton" Padding="10,6" Click="ReaderDrawerButton_Click"
+                        ToolTip="目录 / 书卷列表（B）">
+                  <StackPanel Orientation="Horizontal">
+                    <Path Width="13" Height="13" VerticalAlignment="Center" Style="{StaticResource IconPath}"
+                          Data="{StaticResource IconList}"
+                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                    <TextBlock Margin="6,0,0,0" VerticalAlignment="Center" FontSize="11.5" Text="目录" />
+                  </StackPanel>
+                </Button>
+                <Border Style="{StaticResource Divider}" Margin="8,0" />
+                <ComboBox x:Name="FitModeCombo" Width="106" Height="32" SelectedIndex="0"
+                          SelectionChanged="FitModeCombo_SelectionChanged" ToolTip="缩放适配方式（F 循环切换）">
                   <ComboBoxItem Content="适合页面" />
                   <ComboBoxItem Content="适合宽度" />
                   <ComboBoxItem Content="实际大小" />
                 </ComboBox>
-                <Border Style="{StaticResource Divider}" Margin="10,0" />
-                <Button Style="{StaticResource IconButton}" Click="ZoomOutButton_Click" ToolTip="缩小（Ctrl + -）">
+                <Border Style="{StaticResource Divider}" Margin="8,0" />
+                <Button Style="{StaticResource IconButton}" Click="ZoomOutButton_Click" ToolTip="缩小（- / Ctrl + 滚轮）">
                   <Path Width="12" Height="12" Style="{StaticResource IconPath}" Data="{StaticResource IconMinus}"
                         Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                 </Button>
-                <TextBlock Width="46" VerticalAlignment="Center" TextAlignment="Center"
-                           Foreground="{StaticResource SecondaryText}" FontSize="11" FontWeight="SemiBold"
-                           Text="{Binding ZoomLabel}" />
-                <Button Style="{StaticResource IconButton}" Click="ZoomInButton_Click" ToolTip="放大（Ctrl + +）">
+                <Button x:Name="ZoomResetButton" MinWidth="48" Padding="6,5" Click="ZoomResetButton_Click"
+                        ToolTip="点击重置 100%（0 / Ctrl + 0）">
+                  <TextBlock VerticalAlignment="Center" TextAlignment="Center"
+                             Foreground="{StaticResource SecondaryText}" FontSize="11" FontWeight="SemiBold"
+                             Text="{Binding ZoomLabel}" />
+                </Button>
+                <Button Style="{StaticResource IconButton}" Click="ZoomInButton_Click" ToolTip="放大（+ / Ctrl + 滚轮）">
                   <Path Width="12" Height="12" Style="{StaticResource IconPath}" Data="{StaticResource IconPlus}"
                         Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                 </Button>
-                <Border Style="{StaticResource Divider}" Margin="10,0" />
+                <Border Style="{StaticResource Divider}" Margin="8,0" />
+                <Button x:Name="ThemeToggleButton" Padding="9,6" Click="ThemeToggleButton_Click"
+                        ToolTip="切换阅读背景：纸白 / 暖纸 / 暗夜（T）">
+                  <StackPanel Orientation="Horizontal">
+                    <Path x:Name="ThemeToggleIcon" Width="13" Height="13" VerticalAlignment="Center"
+                          Style="{StaticResource IconPath}" Data="{StaticResource IconSun}"
+                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                    <TextBlock Margin="5,0,0,0" VerticalAlignment="Center" FontSize="11.5"
+                               Text="{Binding ThemeLabel}" />
+                  </StackPanel>
+                </Button>
+                <Button Style="{StaticResource IconButton}" Click="ShortcutsButton_Click"
+                        ToolTip="快捷键与手势指南（? / F1）">
+                  <Path Width="14" Height="14" Style="{StaticResource IconPath}" Data="{StaticResource IconKeyboard}"
+                        Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                </Button>
                 <Button x:Name="FullScreenButton" Style="{StaticResource IconButton}"
                         Click="FullScreenButton_Click" ToolTip="进入全屏（F11）">
-                  <Path Width="14" Height="14" Style="{StaticResource IconPath}" Data="{StaticResource IconFullscreen}"
+                  <Path x:Name="FullScreenButtonIcon" Width="14" Height="14" Style="{StaticResource IconPath}"
+                        Data="{StaticResource IconFullscreen}"
                         Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                 </Button>
               </StackPanel>
@@ -365,8 +555,13 @@
 
       <!-- ================= 阅读区 ================= -->
       <Grid x:Name="ReaderSurface" Grid.Row="1" ClipToBounds="True"
-            Background="{StaticResource ReaderBackground}"
-            PreviewMouseLeftButtonDown="ReaderSurface_MouseLeftButtonDown">
+            Focusable="True" FocusVisualStyle="{x:Null}"
+            Background="{DynamicResource ReaderCanvasBrush}"
+            PreviewMouseLeftButtonDown="ReaderSurface_MouseLeftButtonDown"
+            PreviewMouseMove="ReaderSurface_PreviewMouseMove"
+            PreviewMouseLeftButtonUp="ReaderSurface_MouseLeftButtonUp"
+            MouseLeave="ReaderSurface_MouseLeave"
+            LostMouseCapture="ReaderSurface_LostMouseCapture">
         <ScrollViewer x:Name="ReaderScrollViewer"
                       HorizontalScrollBarVisibility="Auto"
                       VerticalScrollBarVisibility="Auto"
@@ -374,7 +569,7 @@
                       VerticalContentAlignment="Center"
                       SizeChanged="ReaderViewport_SizeChanged"
                       PreviewMouseWheel="ReaderScrollViewer_PreviewMouseWheel"
-                      Background="{StaticResource ReaderBackground}">
+                      Background="{DynamicResource ReaderCanvasBrush}">
           <Grid x:Name="ReaderHost" Margin="12">
             <ItemsControl x:Name="CurrentPages"
                           ItemsSource="{Binding VisiblePages}"
@@ -408,9 +603,31 @@
           </ItemsControl>
         </Grid>
 
+        <!-- 边缘翻页提示胶囊（仅悬停两侧边缘淡入，清晰指示 RTL/LTR 方向） -->
+        <Border x:Name="LeftEdgeCue" Panel.ZIndex="4" IsHitTestVisible="False"
+                HorizontalAlignment="Left" VerticalAlignment="Center" Margin="20,0,0,0"
+                Padding="12,10" CornerRadius="22" Background="#CC161616" Opacity="0">
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <Path Width="13" Height="13" Style="{StaticResource IconPath}" Data="{StaticResource IconChevronLeft}"
+                  Stroke="#FFFFFF" VerticalAlignment="Center" />
+            <TextBlock x:Name="LeftEdgeCueText" Margin="6,0,2,0" Foreground="#FFFFFF"
+                       FontSize="11.5" FontWeight="Medium" VerticalAlignment="Center" Text="下一页" />
+          </StackPanel>
+        </Border>
+        <Border x:Name="RightEdgeCue" Panel.ZIndex="4" IsHitTestVisible="False"
+                HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,20,0"
+                Padding="12,10" CornerRadius="22" Background="#CC161616" Opacity="0">
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <TextBlock x:Name="RightEdgeCueText" Margin="2,0,6,0" Foreground="#FFFFFF"
+                       FontSize="11.5" FontWeight="Medium" VerticalAlignment="Center" Text="上一页" />
+            <Path Width="13" Height="13" Style="{StaticResource IconPath}" Data="{StaticResource IconChevronRight}"
+                  Stroke="#FFFFFF" VerticalAlignment="Center" />
+          </StackPanel>
+        </Border>
+
         <!-- 空状态 -->
         <Border x:Name="EmptyState" Panel.ZIndex="5"
-                Width="460" Padding="48,42"
+                Width="500" Padding="48,42"
                 HorizontalAlignment="Center" VerticalAlignment="Center"
                 Background="#FFFFFF"
                 BorderBrush="{StaticResource SubtleBorder}"
@@ -425,19 +642,25 @@
             <TextBlock Margin="0,20,0,0" HorizontalAlignment="Center"
                        FontSize="21" FontWeight="SemiBold" Text="开始沉浸阅读" />
             <TextBlock Margin="0,9,0,0" HorizontalAlignment="Center" FontSize="12.5"
-                       Foreground="{StaticResource SecondaryText}" Text="拖入 PDF、图片、图片文件夹或 ZIP/CBZ/7Z，或按 Ctrl + O 打开" />
-            <StackPanel Margin="0,26,0,0" Orientation="Horizontal" HorizontalAlignment="Center">
+                       Foreground="{StaticResource SecondaryText}"
+                       Text="拖入 PDF、图片、图片文件夹或 ZIP/CBZ/7Z，或按 Ctrl + O 打开" />
+            <StackPanel Margin="0,24,0,0" Orientation="Horizontal" HorizontalAlignment="Center">
+              <Button Style="{StaticResource PrimaryButton}" Content="打开漫画" Click="OpenButton_Click" Padding="18,9" />
+              <Button Style="{StaticResource OutlinedButton}" Content="本地书库" Click="LibraryButton_Click" Margin="10,0,0,0" Padding="16,9" />
+              <Button Style="{StaticResource OutlinedButton}" Content="在线书库" Click="OnlineButton_Click" Margin="10,0,0,0" Padding="16,9" />
+            </StackPanel>
+            <StackPanel Margin="0,22,0,0" Orientation="Horizontal" HorizontalAlignment="Center">
               <Border Margin="0,0,8,0" Padding="9,5" CornerRadius="7"
                       Background="#FAFAFA" BorderBrush="{StaticResource SubtleBorder}" BorderThickness="1">
-                <TextBlock FontSize="10.5" Foreground="{StaticResource SecondaryText}" Text="← → / 点击两侧 翻页" />
+                <TextBlock FontSize="10.5" Foreground="{StaticResource SecondaryText}" Text="← → / 拖拽平移 / 轻扫翻页" />
               </Border>
               <Border Margin="0,0,8,0" Padding="9,5" CornerRadius="7"
                       Background="#FAFAFA" BorderBrush="{StaticResource SubtleBorder}" BorderThickness="1">
-                <TextBlock FontSize="10.5" Foreground="{StaticResource SecondaryText}" Text="Ctrl + 滚轮 缩放" />
+                <TextBlock FontSize="10.5" Foreground="{StaticResource SecondaryText}" Text="Ctrl + 滚轮缩放" />
               </Border>
               <Border Padding="9,5" CornerRadius="7"
                       Background="#FAFAFA" BorderBrush="{StaticResource SubtleBorder}" BorderThickness="1">
-                <TextBlock FontSize="10.5" Foreground="{StaticResource SecondaryText}" Text="F11 全屏" />
+                <TextBlock FontSize="10.5" Foreground="{StaticResource SecondaryText}" Text="? 快捷键" />
               </Border>
             </StackPanel>
           </StackPanel>
@@ -449,9 +672,9 @@
 
         <!-- 全屏进度浮条 -->
         <Border x:Name="FullscreenProgressPanel" Panel.ZIndex="9"
-                Height="56" Margin="28,0,28,24" Padding="16,0"
+                Height="58" Margin="28,0,28,24" Padding="14,0"
                 HorizontalAlignment="Stretch" VerticalAlignment="Bottom"
-                Background="#FFFFFF" BorderBrush="{StaticResource SubtleBorder}" BorderThickness="1"
+                Background="#F5FFFFFF" BorderBrush="{StaticResource SubtleBorder}" BorderThickness="1"
                 CornerRadius="14" Opacity="0" Visibility="Collapsed"
                 RenderTransformOrigin="0.5,1"
                 Effect="{StaticResource OverlayShadow}">
@@ -461,27 +684,177 @@
           <Grid>
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="Auto" />
               <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="Auto" />
               <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-              <Ellipse Width="7" Height="7" Margin="0,0,9,0" Fill="{StaticResource Accent}" />
+              <Ellipse Width="7" Height="7" Margin="4,0,9,0" Fill="{StaticResource Accent}" />
               <TextBlock VerticalAlignment="Center" Foreground="{StaticResource SecondaryText}"
                          FontSize="11" Text="阅读进度" />
             </StackPanel>
-            <Slider x:Name="OverlayPageSlider" Grid.Column="1" Margin="20,0"
+            <Button x:Name="FullscreenPrevBookButton" Grid.Column="1" Style="{StaticResource IconButton}"
+                    Margin="12,0,0,0" Visibility="Collapsed" Click="PrevQueueButton_Click" ToolTip="上一卷 / 上一章（[）">
+              <Path Width="11" Height="11" Style="{StaticResource IconPath}" Data="{StaticResource IconChevronLeft}"
+                    Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+            </Button>
+            <Slider x:Name="OverlayPageSlider" Grid.Column="2" Margin="14,0"
                     Minimum="1" Maximum="{Binding PageCount}" Value="1"
                     IsDirectionReversed="{Binding RightToLeft}"
-                    IsMoveToPointEnabled="True" ValueChanged="PageSlider_ValueChanged" />
-            <Border Grid.Column="2" MinWidth="70" Padding="12,5"
-                    HorizontalAlignment="Right" VerticalAlignment="Center"
-                    Background="#F5F5F5" BorderBrush="{StaticResource SubtleBorder}"
-                    BorderThickness="1" CornerRadius="7">
-              <TextBlock HorizontalAlignment="Center" FontSize="11" FontWeight="SemiBold"
-                         Text="{Binding PageLabel}" />
-            </Border>
+                    IsMoveToPointEnabled="True" ValueChanged="PageSlider_ValueChanged"
+                    MouseMove="PageSlider_MouseMove" MouseLeave="PageSlider_MouseLeave" />
+            <Button x:Name="FullscreenNextBookButton" Grid.Column="3" Style="{StaticResource IconButton}"
+                    Margin="0,0,10,0" Visibility="Collapsed" Click="NextQueueButton_Click" ToolTip="下一卷 / 下一章（]）">
+              <Path Width="11" Height="11" Style="{StaticResource IconPath}" Data="{StaticResource IconChevronRight}"
+                    Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+            </Button>
+            <Button Grid.Column="4" MinWidth="78" Style="{StaticResource PillButton}"
+                    Content="{Binding PageLabel}" Click="PageLabelButton_Click"
+                    ToolTip="点击快速跳页（G）" />
+            <Button Grid.Column="5" Style="{StaticResource IconButton}" Margin="8,0,0,0"
+                    Click="FullScreenButton_Click" ToolTip="退出全屏（F11 / Esc）">
+              <Path Width="14" Height="14" Style="{StaticResource IconPath}" Data="{StaticResource IconExitFullscreen}"
+                    Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+            </Button>
           </Grid>
         </Border>
+
+        <!-- 进度条悬停页码预览气泡 -->
+        <Border x:Name="SliderHoverPreview" Panel.ZIndex="12" IsHitTestVisible="False"
+                HorizontalAlignment="Left" VerticalAlignment="Bottom" Visibility="Collapsed"
+                Padding="10,5" CornerRadius="8" Background="#E6161616"
+                Effect="{StaticResource CardShadow}">
+          <TextBlock x:Name="SliderHoverPreviewText" Foreground="#FFFFFF" FontSize="11" FontWeight="SemiBold" />
+        </Border>
+
+        <!-- 阅读内快捷目录 / 队列抽屉 -->
+        <Grid x:Name="ReaderDrawerOverlay" Panel.ZIndex="35" Visibility="Collapsed">
+          <Border Background="#38000000" MouseLeftButtonDown="ReaderDrawerBackdrop_Click" />
+          <Border x:Name="ReaderDrawerPanel" Width="340" HorizontalAlignment="Right"
+                  Background="#FFFFFF" BorderBrush="{StaticResource SubtleBorder}" BorderThickness="1,0,0,0"
+                  Effect="{StaticResource OverlayShadow}">
+            <Border.RenderTransform>
+              <TranslateTransform x:Name="ReaderDrawerTransform" X="340" />
+            </Border.RenderTransform>
+            <Grid>
+              <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+              </Grid.RowDefinitions>
+              <DockPanel Margin="20,18,14,14">
+                <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Click="CloseReaderDrawer_Click" ToolTip="关闭（Esc）">
+                  <Path Width="11" Height="11" Style="{StaticResource IconPath}" Data="{StaticResource IconWinClose}"
+                        Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                </Button>
+                <StackPanel VerticalAlignment="Center">
+                  <TextBlock x:Name="ReaderDrawerTitle" FontSize="16" FontWeight="SemiBold" Text="阅读目录" />
+                  <TextBlock x:Name="ReaderDrawerSubtitle" Margin="0,3,0,0" FontSize="11.5"
+                             Foreground="{StaticResource SecondaryText}" Text="" />
+                </StackPanel>
+              </DockPanel>
+              <Border Grid.Row="1" Margin="18,0,18,12" Padding="0,0,0,12"
+                      BorderBrush="{StaticResource SubtleBorder}" BorderThickness="0,0,0,1">
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="8" />
+                    <ColumnDefinition Width="*" />
+                  </Grid.ColumnDefinitions>
+                  <Button x:Name="DrawerPrevButton" Style="{StaticResource OutlinedButton}" Content="← 上一卷 / 章"
+                          FontSize="11.5" Click="PrevQueueButton_Click" />
+                  <Button x:Name="DrawerNextButton" Grid.Column="2" Style="{StaticResource OutlinedButton}" Content="下一卷 / 章 →"
+                          FontSize="11.5" Click="NextQueueButton_Click" />
+                </Grid>
+              </Border>
+              <ListBox x:Name="ReaderDrawerList" Grid.Row="2" Margin="12,0,12,16"
+                       BorderThickness="0" Background="Transparent"
+                       ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                       SelectionChanged="ReaderDrawerList_SelectionChanged">
+                <ListBox.ItemContainerStyle>
+                  <Style TargetType="ListBoxItem">
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                    <Setter Property="Padding" Value="12,9" />
+                    <Setter Property="Margin" Value="0,0,0,4" />
+                    <Setter Property="Cursor" Value="Hand" />
+                    <Setter Property="Template">
+                      <Setter.Value>
+                        <ControlTemplate TargetType="ListBoxItem">
+                          <Border x:Name="RowBorder" Background="Transparent" CornerRadius="8" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter />
+                          </Border>
+                          <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                              <Setter TargetName="RowBorder" Property="Background" Value="#F2F2F2" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                              <Setter TargetName="RowBorder" Property="Background" Value="#161616" />
+                              <Setter Property="Foreground" Value="#FFFFFF" />
+                            </Trigger>
+                          </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                      </Setter.Value>
+                    </Setter>
+                  </Style>
+                </ListBox.ItemContainerStyle>
+                <ListBox.ItemTemplate>
+                  <DataTemplate>
+                    <DockPanel>
+                      <TextBlock DockPanel.Dock="Right" Margin="10,0,0,0" FontSize="10.5" Opacity="0.7"
+                                 VerticalAlignment="Center" Text="{Binding Badge}" />
+                      <TextBlock FontSize="12.5" FontWeight="Medium" Text="{Binding Title}"
+                                 TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                    </DockPanel>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+              <TextBlock x:Name="ReaderDrawerEmpty" Grid.Row="2" Visibility="Collapsed"
+                         HorizontalAlignment="Center" VerticalAlignment="Center"
+                         Foreground="{StaticResource SecondaryText}" FontSize="12"
+                         Text="当前漫画没有同目录的其它卷或章节" />
+            </Grid>
+          </Border>
+        </Grid>
+
+        <!-- 快速跳页弹窗（G / Ctrl+G / 点击页码） -->
+        <Grid x:Name="JumpPageOverlay" Panel.ZIndex="38" Visibility="Collapsed">
+          <Border Background="#38000000" MouseLeftButtonDown="JumpPageBackdrop_Click" />
+          <Border Width="340" Padding="24,22" HorizontalAlignment="Center" VerticalAlignment="Center"
+                  Background="#FFFFFF" BorderBrush="{StaticResource SubtleBorder}" BorderThickness="1"
+                  CornerRadius="16" Effect="{StaticResource OverlayShadow}">
+            <StackPanel>
+              <DockPanel Margin="0,0,0,14">
+                <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="28" Height="28"
+                        Click="CloseJumpPage_Click" ToolTip="关闭（Esc）">
+                  <Path Width="10" Height="10" Style="{StaticResource IconPath}" Data="{StaticResource IconWinClose}"
+                        Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                </Button>
+                <TextBlock FontSize="16" FontWeight="SemiBold" Text="跳转到指定页" VerticalAlignment="Center" />
+              </DockPanel>
+              <TextBlock x:Name="JumpPageHint" FontSize="11.5" Foreground="{StaticResource SecondaryText}"
+                         Margin="0,0,0,10" Text="输入页码（1 – 1）" />
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="JumpPageBox" Height="36" Tag="输入页码后按回车…"
+                         PreviewKeyDown="JumpPageBox_PreviewKeyDown" />
+                <Button Grid.Column="1" Margin="8,0,0,0" Style="{StaticResource PrimaryButton}"
+                        Content="跳转" Click="JumpPageConfirm_Click" />
+              </Grid>
+              <UniformGrid Columns="5" Margin="0,14,0,0">
+                <Button Content="首页" Padding="4,6" FontSize="11" Click="JumpPreset_Click" Tag="0" />
+                <Button Content="25%" Padding="4,6" FontSize="11" Click="JumpPreset_Click" Tag="25" />
+                <Button Content="50%" Padding="4,6" FontSize="11" Click="JumpPreset_Click" Tag="50" />
+                <Button Content="75%" Padding="4,6" FontSize="11" Click="JumpPreset_Click" Tag="75" />
+                <Button Content="末页" Padding="4,6" FontSize="11" Click="JumpPreset_Click" Tag="100" />
+              </UniformGrid>
+            </StackPanel>
+          </Border>
+        </Grid>
       </Grid>
 
       <!-- ================= 书库区 ================= -->
@@ -492,7 +865,7 @@
           <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <StackPanel MaxWidth="1280" Margin="40,30,40,0">
+        <StackPanel MaxWidth="1280" Margin="40,26,40,0">
           <Grid>
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="Auto" />
@@ -501,7 +874,7 @@
             </Grid.ColumnDefinitions>
             <Button x:Name="LibraryBackButton" Style="{StaticResource IconButton}"
                     Width="36" Height="36" Margin="0,2,14,0"
-                    Click="LibraryBackButton_Click" Visibility="Collapsed" ToolTip="返回上一级">
+                    Click="LibraryBackButton_Click" Visibility="Collapsed" ToolTip="返回上一级（Esc / Backspace / 鼠标侧键）">
               <Path Width="15" Height="15" Style="{StaticResource IconPath}" Data="{StaticResource IconArrowLeft}"
                     Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
             </Button>
@@ -515,8 +888,37 @@
                              Foreground="{StaticResource SecondaryText}" />
                 </Border>
               </StackPanel>
+              <!-- 根目录副标题 -->
               <TextBlock x:Name="LibraryPath" Margin="1,6,0,0" Foreground="{StaticResource SecondaryText}" FontSize="12"
                          Text="支持 PDF、图片文件夹与 ZIP/CBZ/7Z 漫画包" TextTrimming="CharacterEllipsis" />
+              <!-- 文件夹内可点击面包屑导航 -->
+              <ItemsControl x:Name="LibraryBreadcrumbs" Margin="0,6,0,0" Visibility="Collapsed">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <WrapPanel Orientation="Horizontal" />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                      <TextBlock x:Name="Sep" Text="›" Margin="4,0" Foreground="#BDBDBD" FontSize="12" VerticalAlignment="Center" />
+                      <Button x:Name="CrumbBtn" Padding="5,2" Margin="0" FontSize="12"
+                              Foreground="{StaticResource SecondaryText}" Content="{Binding Name}"
+                              Click="Breadcrumb_Click" />
+                    </StackPanel>
+                    <DataTemplate.Triggers>
+                      <DataTrigger Binding="{Binding IsFirst}" Value="True">
+                        <Setter TargetName="Sep" Property="Visibility" Value="Collapsed" />
+                      </DataTrigger>
+                      <DataTrigger Binding="{Binding IsCurrent}" Value="True">
+                        <Setter TargetName="CrumbBtn" Property="Foreground" Value="{StaticResource PrimaryText}" />
+                        <Setter TargetName="CrumbBtn" Property="FontWeight" Value="SemiBold" />
+                        <Setter TargetName="CrumbBtn" Property="IsHitTestVisible" Value="False" />
+                      </DataTrigger>
+                    </DataTemplate.Triggers>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
             </StackPanel>
             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
               <Button x:Name="RemoveLibraryButton" Margin="0,0,8,0" Click="RemoveLibraryButton_Click"
@@ -530,106 +932,295 @@
               </Button>
             </StackPanel>
           </Grid>
-          <Border Height="1" Margin="0,20,0,0" Background="#EBEBEB" />
+
+          <!-- 文件夹内筛选、排序与续读横幅 -->
+          <Grid x:Name="LibraryToolsBar" Margin="0,16,0,0" Visibility="Collapsed">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" MaxWidth="360" />
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Grid>
+              <TextBox x:Name="LibraryFilterBox" Height="34" Padding="32,0,30,0"
+                       Tag="筛选当前目录… (Ctrl + F)"
+                       TextChanged="LibraryFilterBox_TextChanged"
+                       PreviewKeyDown="LibraryFilterBox_PreviewKeyDown" />
+              <Path Width="13" Height="13" Margin="11,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center"
+                    IsHitTestVisible="False" Style="{StaticResource IconPath}" Data="{StaticResource IconSearch}"
+                    Stroke="{StaticResource MutedText}" />
+              <Button x:Name="LibraryFilterClearButton" Width="24" Height="24" Margin="0,0,5,0" Padding="0"
+                      HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="Collapsed"
+                      Click="LibraryFilterClear_Click" ToolTip="清除筛选">
+                <Path Width="9" Height="9" Style="{StaticResource IconPath}" Data="{StaticResource IconWinClose}"
+                      Stroke="{StaticResource SecondaryText}" />
+              </Button>
+            </Grid>
+            <ComboBox x:Name="LibrarySortCombo" Grid.Column="1" Width="132" Height="34" Margin="10,0,0,0"
+                      SelectedIndex="0" SelectionChanged="LibrarySortCombo_SelectionChanged">
+              <ComboBoxItem Content="自然排序" />
+              <ComboBoxItem Content="最近阅读优先" />
+              <ComboBoxItem Content="名称倒序" />
+              <ComboBoxItem Content="仅看未读" />
+            </ComboBox>
+            <Border x:Name="FolderResumeBanner" Grid.Column="3" Visibility="Collapsed"
+                    Background="#FFFFFF" BorderBrush="#CBE5DC" BorderThickness="1" CornerRadius="10"
+                    Padding="12,5,6,5" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Ellipse Width="7" Height="7" Fill="#2D9B7A" Margin="0,0,8,0" VerticalAlignment="Center" />
+                <TextBlock x:Name="FolderResumeText" MaxWidth="260" FontSize="11.5"
+                           Foreground="{StaticResource PrimaryText}" VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis" />
+                <Button Margin="10,0,0,0" Padding="11,5" FontSize="11" Style="{StaticResource PrimaryButton}"
+                        Content="继续阅读 →" Click="FolderResumeButton_Click" />
+              </StackPanel>
+            </Border>
+          </Grid>
+
+          <Border Height="1" Margin="0,18,0,0" Background="#EBEBEB" />
         </StackPanel>
 
         <ScrollViewer x:Name="LibraryScrollViewer" Grid.Row="1" VerticalScrollBarVisibility="Auto"
                       PreviewMouseWheel="LibraryScrollViewer_PreviewMouseWheel">
           <StackPanel MaxWidth="1280" Margin="40,26,40,32">
             <StackPanel x:Name="RecentReadingSection" Visibility="Collapsed" Margin="0,0,0,28">
-              <TextBlock Text="继续阅读" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,18"/>
+              <TextBlock Text="继续阅读" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,18" />
               <ItemsControl x:Name="RecentReadingItems" ItemTemplate="{StaticResource RecentReadingTemplate}">
-                <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
               </ItemsControl>
             </StackPanel>
             <StackPanel x:Name="OnlineShelfSection" Margin="0,0,0,30" Visibility="Collapsed">
-              <DockPanel Margin="0,0,0,18">
-                <Button DockPanel.Dock="Right" Content="找漫画 →" Click="OnlineButton_Click"/>
+              <DockPanel Margin="0,0,0,16">
+                <Button DockPanel.Dock="Right" Content="找漫画 →" Click="OnlineButton_Click" />
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                  <TextBlock Text="在线书架" FontSize="18" FontWeight="SemiBold"/>
-                  <TextBlock x:Name="OnlineShelfCount" Foreground="#888888" Margin="12,5,0,0"/>
+                  <TextBlock Text="在线书架" FontSize="18" FontWeight="SemiBold" />
+                  <TextBlock x:Name="OnlineShelfCount" Foreground="#888888" Margin="12,5,0,0" />
                 </StackPanel>
               </DockPanel>
-              <DockPanel Margin="0,0,0,10">
-                <Button x:Name="ShelfUndoButton" DockPanel.Dock="Right" Content="撤销移出" Click="ShelfUndo_Click" Visibility="Collapsed"/>
-                <TextBlock x:Name="ShelfMessage" TextWrapping="Wrap" Foreground="#777777" VerticalAlignment="Center"/>
-              </DockPanel>
+              <Border x:Name="ShelfMessageBanner" Visibility="Collapsed" Margin="0,0,0,14" Padding="14,10"
+                      Background="#FFFFFF" BorderBrush="{StaticResource SubtleBorder}" BorderThickness="1" CornerRadius="10">
+                <DockPanel>
+                  <Button x:Name="ShelfUndoButton" DockPanel.Dock="Right" Style="{StaticResource OutlinedButton}"
+                          Content="撤销移出" Padding="12,5" FontSize="11.5" Click="ShelfUndo_Click" Visibility="Collapsed" />
+                  <TextBlock x:Name="ShelfMessage" TextWrapping="Wrap" Foreground="{StaticResource SecondaryText}"
+                             FontSize="12" VerticalAlignment="Center" />
+                </DockPanel>
+              </Border>
               <Border x:Name="OnlineShelfEmpty" Background="#F1F1F1" CornerRadius="10" Padding="24">
                 <DockPanel>
-                  <Button DockPanel.Dock="Right" Content="浏览在线漫画" Click="OnlineButton_Click" Style="{StaticResource PrimaryButton}" VerticalAlignment="Center"/>
+                  <Button DockPanel.Dock="Right" Content="浏览在线漫画" Click="OnlineButton_Click"
+                          Style="{StaticResource PrimaryButton}" VerticalAlignment="Center" />
                   <StackPanel>
-                    <TextBlock Text="发现下一本想读的漫画" FontSize="15" FontWeight="SemiBold"/>
-                    <TextBlock Text="进入在线书库浏览封面，直接开始阅读；喜欢的漫画可以收藏。" Foreground="#777777" Margin="0,8,14,0" TextWrapping="Wrap"/>
+                    <TextBlock Text="发现下一本想读的漫画" FontSize="15" FontWeight="SemiBold" />
+                    <TextBlock Text="进入在线书库浏览封面，直接开始阅读；喜欢的漫画可以收藏。"
+                               Foreground="#777777" Margin="0,8,14,0" TextWrapping="Wrap" />
                   </StackPanel>
                 </DockPanel>
               </Border>
               <ItemsControl x:Name="OnlineShelfItems" ItemTemplate="{StaticResource OnlineShelfTemplate}">
-                <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
               </ItemsControl>
             </StackPanel>
-            <TextBlock x:Name="LocalLibraryHeading" Text="本地书库" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,20" Visibility="Collapsed"/>
+            <TextBlock x:Name="LocalLibraryHeading" Text="本地书库" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,20" Visibility="Collapsed" />
             <Grid>
-            <ItemsControl x:Name="LibraryItems" HorizontalAlignment="Stretch"
-                          ItemTemplate="{StaticResource LibraryItemTemplate}">
-              <ItemsControl.ItemsPanel>
-                <ItemsPanelTemplate><WrapPanel HorizontalAlignment="Left" /></ItemsPanelTemplate>
-              </ItemsControl.ItemsPanel>
-            </ItemsControl>
-            <StackPanel x:Name="LibraryEmptyState" Width="440" Margin="0,90,0,0"
-                        HorizontalAlignment="Center" VerticalAlignment="Top" Visibility="Collapsed">
-              <Border Width="64" Height="64" Background="#F3F3F3" CornerRadius="18" HorizontalAlignment="Center">
-                <Path Width="26" Height="26" Style="{StaticResource IconPath}"
-                      Data="{StaticResource IconBook}" Stroke="#8A8A8A" />
-              </Border>
-              <TextBlock x:Name="LibraryEmptyTitle" Margin="0,18,0,0" FontSize="18"
-                         FontWeight="SemiBold" Text="还没有书库" HorizontalAlignment="Center" />
-              <TextBlock x:Name="LibraryEmptyDescription" Margin="0,8,0,0" FontSize="12"
-                         Foreground="{StaticResource SecondaryText}"
-                         Text="添加一个地址后，就可以像文件管理器一样逐层进入。" HorizontalAlignment="Center" />
-              <Button Style="{StaticResource PrimaryButton}" Margin="0,22,0,0" Padding="18,9" HorizontalAlignment="Center"
-                      Click="AddLibraryButton_Click">
-                <StackPanel Orientation="Horizontal">
-                  <Path Width="10" Height="10" VerticalAlignment="Center" Style="{StaticResource IconPath}"
-                        Data="{StaticResource IconPlus}" Stroke="#FFFFFF" />
-                  <TextBlock Margin="7,0,1,0" VerticalAlignment="Center" Text="添加书库" />
-                </StackPanel>
-              </Button>
-            </StackPanel>
+              <ItemsControl x:Name="LibraryItems" HorizontalAlignment="Stretch"
+                            ItemTemplate="{StaticResource LibraryItemTemplate}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate><WrapPanel HorizontalAlignment="Left" /></ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+              </ItemsControl>
+              <StackPanel x:Name="LibraryEmptyState" Width="440" Margin="0,90,0,0"
+                          HorizontalAlignment="Center" VerticalAlignment="Top" Visibility="Collapsed">
+                <Border Width="64" Height="64" Background="#F3F3F3" CornerRadius="18" HorizontalAlignment="Center">
+                  <Path Width="26" Height="26" Style="{StaticResource IconPath}"
+                        Data="{StaticResource IconBook}" Stroke="#8A8A8A" />
+                </Border>
+                <TextBlock x:Name="LibraryEmptyTitle" Margin="0,18,0,0" FontSize="18"
+                           FontWeight="SemiBold" Text="还没有书库" HorizontalAlignment="Center" />
+                <TextBlock x:Name="LibraryEmptyDescription" Margin="0,8,0,0" FontSize="12"
+                           Foreground="{StaticResource SecondaryText}"
+                           Text="添加一个地址后，就可以像文件管理器一样逐层进入。" HorizontalAlignment="Center" />
+                <Button Style="{StaticResource PrimaryButton}" Margin="0,22,0,0" Padding="18,9" HorizontalAlignment="Center"
+                        Click="AddLibraryButton_Click">
+                  <StackPanel Orientation="Horizontal">
+                    <Path Width="10" Height="10" VerticalAlignment="Center" Style="{StaticResource IconPath}"
+                          Data="{StaticResource IconPlus}" Stroke="#FFFFFF" />
+                    <TextBlock Margin="7,0,1,0" VerticalAlignment="Center" Text="添加书库" />
+                  </StackPanel>
+                </Button>
+              </StackPanel>
             </Grid>
           </StackPanel>
         </ScrollViewer>
+
+        <Grid Grid.Row="1">
+          <ListBox x:Name="FolderLibraryList" Visibility="Collapsed"
+                   MaxWidth="1360" Padding="40,26,40,32"
+                   BorderThickness="0" Background="Transparent"
+                   ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                   ScrollViewer.VerticalScrollBarVisibility="Auto"
+                   ScrollViewer.CanContentScroll="True"
+                   VirtualizingPanel.IsVirtualizing="True"
+                   VirtualizingPanel.VirtualizationMode="Standard"
+                   PreviewMouseWheel="LibraryScrollViewer_PreviewMouseWheel"
+                   ItemTemplate="{StaticResource LibraryItemTemplate}">
+            <ListBox.ItemsPanel>
+              <ItemsPanelTemplate>
+                <controls:VirtualizingWrapPanel ItemWidth="220" ItemHeight="362" />
+              </ItemsPanelTemplate>
+            </ListBox.ItemsPanel>
+            <ListBox.ItemContainerStyle>
+              <Style TargetType="ListBoxItem">
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="Margin" Value="0" />
+                <Setter Property="Focusable" Value="False" />
+                <Setter Property="Template">
+                  <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                      <ContentPresenter />
+                    </ControlTemplate>
+                  </Setter.Value>
+                </Setter>
+              </Style>
+            </ListBox.ItemContainerStyle>
+          </ListBox>
+
+          <StackPanel x:Name="FolderFilterEmptyState" Visibility="Collapsed"
+                      HorizontalAlignment="Center" VerticalAlignment="Center">
+            <TextBlock FontSize="16" FontWeight="SemiBold" Text="没有匹配的漫画或文件夹" HorizontalAlignment="Center" />
+            <TextBlock Margin="0,8,0,18" FontSize="12" Foreground="{StaticResource SecondaryText}"
+                       Text="试试更换关键词或切换筛选条件" HorizontalAlignment="Center" />
+            <Button Style="{StaticResource OutlinedButton}" Content="重置筛选" HorizontalAlignment="Center"
+                    Click="LibraryFilterClear_Click" />
+          </StackPanel>
+        </Grid>
       </Grid>
 
-      <ContentControl x:Name="OnlineSurface" Grid.Row="1" Panel.ZIndex="21" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+      <ContentControl x:Name="OnlineSurface" Grid.Row="1" Panel.ZIndex="21" Visibility="Collapsed"
+                      HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
 
       <!-- ================= 底部状态栏 ================= -->
       <Border x:Name="StatusBar" Grid.Row="2"
               Background="{StaticResource PanelBackground}"
               BorderBrush="{StaticResource SubtleBorder}"
               BorderThickness="0,1,0,0">
-        <Grid Margin="18,0">
+        <Grid Margin="16,0">
           <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="210" />
+            <ColumnDefinition Width="220" />
+            <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="120" />
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="128" />
           </Grid.ColumnDefinitions>
-          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center" ToolTip="{Binding StatusText}">
             <Border Width="16" Height="16" Margin="0,0,8,0" Background="#EFEFEF" CornerRadius="8">
               <Ellipse Width="5" Height="5" Fill="#8F8F8F" />
             </Border>
             <TextBlock VerticalAlignment="Center" Foreground="{StaticResource SecondaryText}" FontSize="11"
                        Text="{Binding StatusText}" TextTrimming="CharacterEllipsis" />
           </StackPanel>
-          <Slider x:Name="PageSlider" Grid.Column="1" Margin="24,0"
+          <Button x:Name="StatusPrevBookButton" Grid.Column="1" Style="{StaticResource IconButton}"
+                  Width="28" Height="28" Margin="8,0,0,0" Visibility="Collapsed"
+                  Click="PrevQueueButton_Click" ToolTip="上一卷 / 上一章（[）">
+            <Path Width="10" Height="10" Style="{StaticResource IconPath}" Data="{StaticResource IconChevronLeft}"
+                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+          </Button>
+          <Slider x:Name="PageSlider" Grid.Column="2" Margin="14,0"
                   Minimum="1" Maximum="{Binding PageCount}" Value="1"
                   IsDirectionReversed="{Binding RightToLeft}"
-                  IsMoveToPointEnabled="True" ValueChanged="PageSlider_ValueChanged" />
-          <Border Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center"
-                  Padding="12,5" CornerRadius="7" Background="#FFFFFF"
-                  BorderBrush="{StaticResource SubtleBorder}" BorderThickness="1">
-            <TextBlock FontSize="11" FontWeight="SemiBold" Text="{Binding PageLabel}" />
-          </Border>
+                  IsMoveToPointEnabled="True" ValueChanged="PageSlider_ValueChanged"
+                  MouseMove="PageSlider_MouseMove" MouseLeave="PageSlider_MouseLeave" />
+          <Button x:Name="StatusNextBookButton" Grid.Column="3" Style="{StaticResource IconButton}"
+                  Width="28" Height="28" Margin="0,0,8,0" Visibility="Collapsed"
+                  Click="NextQueueButton_Click" ToolTip="下一卷 / 下一章（]）">
+            <Path Width="10" Height="10" Style="{StaticResource IconPath}" Data="{StaticResource IconChevronRight}"
+                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+          </Button>
+          <Button x:Name="PageLabelButton" Grid.Column="4" HorizontalAlignment="Right" VerticalAlignment="Center"
+                  Style="{StaticResource PillButton}" Content="{Binding PageLabel}"
+                  Click="PageLabelButton_Click" ToolTip="点击快速跳页（G / Ctrl + G）" />
         </Grid>
+      </Border>
+
+      <!-- ================= 全局拖放视觉遮罩 ================= -->
+      <Grid x:Name="DropOverlay" Grid.RowSpan="3" Panel.ZIndex="42" Visibility="Collapsed" IsHitTestVisible="False">
+        <Border Background="#CCFAFAFA" />
+        <Border Width="420" Padding="38,34" HorizontalAlignment="Center" VerticalAlignment="Center"
+                Background="#FFFFFF" BorderBrush="#161616" BorderThickness="2" CornerRadius="20"
+                Effect="{StaticResource OverlayShadow}">
+          <StackPanel HorizontalAlignment="Center">
+            <Border Width="56" Height="56" CornerRadius="16" Background="#F3F3F3" HorizontalAlignment="Center">
+              <Path Width="24" Height="24" Style="{StaticResource IconPath}" Data="{StaticResource IconBook}" Stroke="#161616" />
+            </Border>
+            <TextBlock x:Name="DropOverlayTitle" Margin="0,16,0,0" FontSize="18" FontWeight="SemiBold"
+                       HorizontalAlignment="Center" Text="松开即可打开漫画" />
+            <TextBlock x:Name="DropOverlaySubtitle" Margin="0,6,0,0" FontSize="12"
+                       Foreground="{StaticResource SecondaryText}" HorizontalAlignment="Center"
+                       Text="支持 PDF、图片、图片文件夹及 ZIP/CBZ/7Z 压缩包" />
+          </StackPanel>
+        </Border>
+      </Grid>
+
+      <!-- ================= 快捷键与手势指南弹窗（? / F1） ================= -->
+      <Grid x:Name="ShortcutsOverlay" Grid.RowSpan="3" Panel.ZIndex="44" Visibility="Collapsed">
+        <Border Background="#40000000" MouseLeftButtonDown="ShortcutsBackdrop_Click" />
+        <Border Width="660" MaxHeight="620" Padding="28,24" HorizontalAlignment="Center" VerticalAlignment="Center"
+                Background="#FFFFFF" BorderBrush="{StaticResource SubtleBorder}" BorderThickness="1"
+                CornerRadius="18" Effect="{StaticResource OverlayShadow}">
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <DockPanel Margin="0,0,0,18">
+              <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Click="CloseShortcuts_Click" ToolTip="关闭（Esc）">
+                <Path Width="11" Height="11" Style="{StaticResource IconPath}" Data="{StaticResource IconWinClose}"
+                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+              </Button>
+              <StackPanel>
+                <TextBlock FontSize="19" FontWeight="SemiBold" Text="快捷键与手势" />
+                <TextBlock Margin="0,4,0,0" FontSize="11.5" Foreground="{StaticResource SecondaryText}"
+                           Text="在阅读界面与书库中随时高效操作" />
+              </StackPanel>
+            </DockPanel>
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="26" />
+                  <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <StackPanel>
+                  <TextBlock Text="翻页与浏览" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,10" />
+                  <TextBlock FontSize="12" Foreground="{StaticResource SecondaryText}" LineHeight="26"
+                             Text="← / → · A / D      按阅读方向翻页&#10;Space / PageDown   下一页（Shift+Space 上一页）&#10;↑ / ↓ · W / S      缩放时滚动，整页时翻页&#10;Home / End         跳至首页 / 末页&#10;G / Ctrl + G       快速跳页&#10;[ / ]              上一卷（章）/ 下一卷（章）&#10;B                  打开 / 收起阅读目录抽屉&#10;鼠标拖拽           放大后平移 / 轻扫翻页" />
+                  <TextBlock Text="窗口与导航" FontSize="13" FontWeight="SemiBold" Margin="0,18,0,10" />
+                  <TextBlock FontSize="12" Foreground="{StaticResource SecondaryText}" LineHeight="26"
+                             Text="F11                进入 / 退出全屏&#10;Esc                关闭面板 → 退出全屏 → 返回&#10;Alt + ← / 鼠标侧键 返回上一级&#10;Ctrl + O           打开本地漫画文件&#10;Ctrl + F           聚焦书库 / 在线搜索框&#10;? / F1             打开或关闭本说明" />
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                  <TextBlock Text="视图与缩放" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,10" />
+                  <TextBlock FontSize="12" Foreground="{StaticResource SecondaryText}" LineHeight="26"
+                             Text="Ctrl + 滚轮        以鼠标为中心无级缩放&#10;+ / -              放大 / 缩小&#10;0 / Ctrl + 0       重置缩放至 100%&#10;F                  循环切换适配方式&#10;M                  切换单页 / 双页模式&#10;R                  切换日漫 RTL / 普通顺序&#10;C                  切换封面单独显示&#10;T                  切换背景（纸白 / 暖纸 / 暗夜）&#10;F5                 重试失败页面" />
+                  <TextBlock Text="Xbox 手柄" FontSize="13" FontWeight="SemiBold" Margin="0,18,0,10" />
+                  <TextBlock FontSize="12" Foreground="{StaticResource SecondaryText}" LineHeight="26"
+                             Text="LB / RB · 方向键   前后翻页 / 移动焦点&#10;左 / 右摇杆        平移页面 / 滚动列表&#10;LT / RT            缩小 / 放大&#10;Menu / View        全屏 / 全屏工具栏&#10;A / B / X / Y      确认 / 返回 / 重试 / 单双页" />
+                </StackPanel>
+              </Grid>
+            </ScrollViewer>
+          </Grid>
+        </Border>
+      </Grid>
+
+      <!-- ================= 非阻塞轻提示 Toast HUD ================= -->
+      <Border x:Name="ToastBorder" Grid.Row="1" Panel.ZIndex="50" IsHitTestVisible="False"
+              HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,18,0,0"
+              Padding="16,9" CornerRadius="20" Background="#E6161616"
+              Opacity="0" Visibility="Collapsed" Effect="{StaticResource CardShadow}">
+        <Border.RenderTransform>
+          <TranslateTransform x:Name="ToastTransform" Y="-10" />
+        </Border.RenderTransform>
+        <TextBlock x:Name="ToastText" Foreground="#FFFFFF" FontSize="12" FontWeight="Medium" />
       </Border>
     </Grid>
   </Border>

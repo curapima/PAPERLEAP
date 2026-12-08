@@ -27,4 +27,14 @@ public partial class MainWindow
             _viewModel.ReportStatus("本地阅读进度保存失败：" + e.Message);
         }
     }
+
+    private async Task SaveLocalHistoryAsync()
+    {
+        _historySaveTimer.Stop();
+        try { await _readingHistory.SaveAsync(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _viewModel.ReportStatus("本地阅读进度保存失败：" + e.Message);
+        }
+    }
 }

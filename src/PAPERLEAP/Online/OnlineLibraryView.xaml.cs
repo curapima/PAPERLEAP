@@ -4,6 +4,8 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Media;
+using PAPERLEAP.Domain;
 using PAPERLEAP.Rendering;
 using PAPERLEAP.Rendering.Images;
 using PAPERLEAP.ViewModels;
@@ -15,8 +17,31 @@ public sealed record OnlineSelection(IComicSource Source, OnlineComic Comic,
 
 public partial class OnlineLibraryView : UserControl
 {
+    internal ScrollViewer? GamepadScrollViewer => FindGamepadScrollViewer(
+        DetailSurface.Visibility == Visibility.Visible ? ChapterList : ComicList);
+
+    internal bool ConfirmGamepadSelection(UIElement focused)
+    {
+        if (DetailSurface.Visibility != Visibility.Visible ||
+            (focused != ChapterList && !ChapterList.IsAncestorOf(focused))) return false;
+        _ = ReadAsync();
+        return true;
+    }
+
+    private static ScrollViewer? FindGamepadScrollViewer(DependencyObject element)
+    {
+        if (element is ScrollViewer scroll) return scroll;
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(element); index++)
+        {
+            var result = FindGamepadScrollViewer(VisualTreeHelper.GetChild(element, index));
+            if (result is not null) return result;
+        }
+        return null;
+    }
+
     private readonly OnlineImageCache _cache;
     private readonly OnlineContentStore _content;
+    private readonly UserPreferencesStore? _preferences;
     private CancellationTokenSource? _downloadCancellation;
     private bool _downloading;
     private readonly string _pluginDirectory;
@@ -25,6 +50,7 @@ public partial class OnlineLibraryView : UserControl
     private readonly OnlineShelfEntry? _initialShelfEntry;
     private bool _addingToShelf;
     private readonly ObservableCollection<OnlineComicItem> _comics = [];
+    private readonly HashSet<string> _comicIds = new(StringComparer.Ordinal);
     private IReadOnlyList<OnlineChapter> _chapters = [];
     private CancellationTokenSource? _queryCancellation;
     private CancellationTokenSource? _chapterCancellation;
@@ -43,18 +69,33 @@ public partial class OnlineLibraryView : UserControl
     private bool _canLoadMore;
     private int _nextOffset;
     private bool _suspended;
+    private bool _chapterDescending;
+    private bool _suppressChapterFilter;
+
+    // Smooth wheel scrolling for browse cover grid
+    private double _browseScrollStart;
+    private double _browseScrollTarget;
+    private DateTime _browseScrollStartedAt;
+    private TimeSpan _browseScrollDuration;
+    private bool _isBrowseScrollAnimating;
+
     public bool IsDetailVisible => DetailSurface.Visibility == Visibility.Visible;
+    internal bool IsChapterDescending => _chapterDescending;
 
     public OnlineLibraryView(SourceCatalog catalog, OnlineImageCache cache, string pluginDirectory,
-        OnlineSelection? previous = null, OnlineShelfStore? shelf = null, OnlineShelfEntry? shelfEntry = null)
+        OnlineSelection? previous = null, OnlineShelfStore? shelf = null, OnlineShelfEntry? shelfEntry = null,
+        UserPreferencesStore? preferences = null)
     {
         InitializeComponent();
         _cache = cache;
         _content = new OnlineContentStore(cache);
+        _preferences = preferences;
         _pluginDirectory = pluginDirectory;
         _previous = previous;
         _shelf = shelf;
         _initialShelfEntry = shelfEntry;
+        _chapterDescending = preferences?.Current.ChapterDescending ?? false;
+        UpdateChapterSortLabel();
         ComicList.ItemsSource = _comics;
         SourcePicker.ItemsSource = catalog.Sources.Select(s => new SourceItem(s)).ToArray();
         SourcePicker.SelectedItem = SourcePicker.Items.Cast<SourceItem>().FirstOrDefault(s =>
@@ -69,13 +110,46 @@ public partial class OnlineLibraryView : UserControl
             else
             {
                 _forceChapters = true;
-                _comics.Add(new OnlineComicItem(previous?.Comic ?? shelfEntry!.Comic));
+                var initialComic = previous?.Comic ?? shelfEntry!.Comic;
+                _comicIds.Add(initialComic.Id);
+                _comics.Add(new OnlineComicItem(initialComic));
                 ComicList.SelectedIndex = 0;
                 if (Source is { } source) _ = LoadCoversAsync(source, _comics.ToArray(), (_coverCancellation = new()).Token);
             }
             if (catalog.Errors.Count > 0) Status.Text = "部分插件未加载：" + string.Join("；", catalog.Errors);
             SearchBox.Focus();
         };
+    }
+
+    public void FocusSearchOrFilter()
+    {
+        if (IsDetailVisible)
+        {
+            ChapterFilterBox.Focus();
+            ChapterFilterBox.SelectAll();
+        }
+        else
+        {
+            SearchBox.Focus();
+            SearchBox.SelectAll();
+        }
+    }
+
+    internal void ToggleChapterOrder()
+    {
+        _chapterDescending = !_chapterDescending;
+        UpdateChapterSortLabel();
+        if (_preferences is not null)
+        {
+            _preferences.Update(current => current with { ChapterDescending = _chapterDescending });
+            _ = _preferences.SaveAsync();
+        }
+        ShowChapters();
+    }
+
+    private void UpdateChapterSortLabel()
+    {
+        ChapterSortLabel.Text = _chapterDescending ? "倒序（最新优先）" : "正序（从首话起）";
     }
 
     private IComicSource? Source => (SourcePicker.SelectedItem as SourceItem)?.Source;
@@ -91,11 +165,13 @@ public partial class OnlineLibraryView : UserControl
         _queryBusy = true;
         if (!append)
         {
+            StopBrowseScrollAnimation();
             ShowBrowse();
             _canLoadMore = false;
             _nextOffset = 0;
             _keyword = SearchBox.Text.Trim();
             _comics.Clear();
+            _comicIds.Clear();
             ClearChapters();
         }
         _hasMore = false;
@@ -111,7 +187,7 @@ public partial class OnlineLibraryView : UserControl
             token.ThrowIfCancellationRequested();
             _nextOffset += result.Comics.Count;
             foreach (var comic in result.Comics)
-                if (!_comics.Any(c => c.Comic.Id == comic.Id)) _comics.Add(new OnlineComicItem(comic));
+                if (_comicIds.Add(comic.Id)) _comics.Add(new OnlineComicItem(comic));
             _hasMore = result.HasMore && result.Comics.Count > 0;
             _canLoadMore = _hasMore;
             MoreButton.Visibility = _hasMore ? Visibility.Visible : Visibility.Collapsed;
@@ -135,8 +211,8 @@ public partial class OnlineLibraryView : UserControl
     {
         try
         {
-            // Two covers at a time leave capacity for chapter pages.
-            await Parallel.ForEachAsync(items, new ParallelOptions { MaxDegreeOfParallelism = 2, CancellationToken = token },
+            // Four concurrent cover downloads speed up browsing while keeping network headroom.
+            await Parallel.ForEachAsync(items, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = token },
                 async (item, ct) =>
                 {
                     try
@@ -171,6 +247,7 @@ public partial class OnlineLibraryView : UserControl
     {
         ClearChapters();
         if (Source is not { } source || ComicList.SelectedItem is not OnlineComicItem item) return;
+        StopBrowseScrollAnimation();
         var cancellation = _chapterCancellation = new CancellationTokenSource();
         var token = cancellation.Token;
         _chapterBusy = true;
@@ -180,7 +257,10 @@ public partial class OnlineLibraryView : UserControl
         ComicTitle.Text = item.Comic.Title;
         UpdateShelfButton();
         SetBusy();
-        Status.Text = "正在获取章节…";
+        var saved = _shelf?.Find(source.Id, item.Comic.Id)?.Progress ?? _initialShelfEntry?.Progress;
+        Status.Text = !_forceChapters && saved is not null
+            ? $"正在续读《{item.Comic.Title}》…"
+            : "正在获取章节…";
         try
         {
             var chapters = await _content.GetChaptersAsync(source, item.Comic.Id, token);
@@ -191,7 +271,6 @@ public partial class OnlineLibraryView : UserControl
             GroupPicker.DisplayMemberPath = "Name";
             GroupPicker.Visibility = groups.Length > 1 ? Visibility.Visible : Visibility.Collapsed;
             var previousChapter = _previous?.Chapters[_previous.ChapterIndex];
-            var saved = _shelf?.Find(source.Id, item.Comic.Id)?.Progress ?? _initialShelfEntry?.Progress;
             GroupPicker.SelectedItem = GroupPicker.Items.Cast<GroupItem>().FirstOrDefault(g =>
                 _previous?.Comic.Id == item.Comic.Id && _previous.Source == source && g.Id == previousChapter?.Group)
                 ?? GroupPicker.Items.Cast<GroupItem>().FirstOrDefault(g => g.Id == saved?.Group)
@@ -199,7 +278,7 @@ public partial class OnlineLibraryView : UserControl
             ShowChapters();
             _chapterBusy = false;
             SetBusy();
-            Status.Text = _chapters.Count == 0 ? "这个漫画暂时没有章节。" : $"共 {_chapters.Count} 个章节 · 选择章节后开始阅读";
+            Status.Text = _chapters.Count == 0 ? "这个漫画暂时没有章节。" : $"共 {_chapters.Count} 个章节 · 双击章节或按回车开始阅读";
             if (!_forceChapters && saved is not null)
             {
                 var resume = ShelfResume.Resolve(chapters, saved);
@@ -207,7 +286,6 @@ public partial class OnlineLibraryView : UserControl
                 await ReadAsync();
             }
             _forceChapters = false;
-
         }
         catch (OperationCanceledException) { }
         catch (Exception exception) { if (!token.IsCancellationRequested) Status.Text = OnlineImageCache.DescribeError(exception); }
@@ -222,6 +300,18 @@ public partial class OnlineLibraryView : UserControl
         ChapterList.ItemsSource = null;
         GroupPicker.ItemsSource = null;
         GroupPicker.Visibility = Visibility.Collapsed;
+        ChapterCountBadge.Visibility = Visibility.Collapsed;
+        ChapterFilterEmpty.Visibility = Visibility.Collapsed;
+        _suppressChapterFilter = true;
+        try
+        {
+            ChapterFilterBox.Clear();
+            ChapterFilterClearButton.Visibility = Visibility.Collapsed;
+        }
+        finally
+        {
+            _suppressChapterFilter = false;
+        }
         ComicTitle.Text = "选择一本漫画";
         ReadButton.IsEnabled = false;
         UpdateShelfButton();
@@ -230,12 +320,27 @@ public partial class OnlineLibraryView : UserControl
     private void ShowChapters()
     {
         var group = (GroupPicker.SelectedItem as GroupItem)?.Id;
-        var chapters = _chapters.Where(c => group is null || c.Group == group).ToArray();
-        ChapterList.ItemsSource = chapters;
+        var groupChapters = _chapters.Where(c => group is null || c.Group == group).ToArray();
+        var ordered = _chapterDescending ? groupChapters.Reverse().ToArray() : groupChapters;
+        var filter = ChapterFilterBox.Text.Trim();
+        var visible = filter.Length == 0
+            ? ordered
+            : ordered.Where(c => c.Title.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToArray();
+
+        ChapterList.ItemsSource = visible;
+        ChapterFilterEmpty.Visibility = groupChapters.Length > 0 && visible.Length == 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        ChapterCountBadge.Visibility = groupChapters.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ChapterCountText.Text = visible.Length == groupChapters.Length
+            ? $"共 {groupChapters.Length} 话"
+            : $"匹配 {visible.Length} / {groupChapters.Length} 话";
+
         var previousChapter = _previous?.Chapters[_previous.ChapterIndex];
         var saved = Source is { } source && ComicList.SelectedItem is OnlineComicItem item
             ? _shelf?.Find(source.Id, item.Comic.Id)?.Progress : null;
-        ChapterList.SelectedItem = chapters.FirstOrDefault(c => c.Id == (saved?.ChapterId ?? previousChapter?.Id)) ?? chapters.FirstOrDefault();
+        ChapterList.SelectedItem = visible.FirstOrDefault(c => c.Id == (saved?.ChapterId ?? previousChapter?.Id))
+            ?? visible.FirstOrDefault();
         if (ChapterList.SelectedItem is { } selected) ChapterList.ScrollIntoView(selected);
     }
 
@@ -248,7 +353,7 @@ public partial class OnlineLibraryView : UserControl
         var token = cancellation.Token;
         _reading = true;
         SetBusy();
-        Status.Text = "正在打开章节…";
+        Status.Text = $"正在打开《{chapter.Title}》…";
         Cancel(ref _coverCancellation);
         try
         {
@@ -259,6 +364,7 @@ public partial class OnlineLibraryView : UserControl
             using var preview = new OnlineComicDocument(source.Id, item.Comic.Id, chapter.Id, pages, _cache);
             await preview.RenderAsync(RenderRequest.FullPage(initialPage, 256), token);
             token.ThrowIfCancellationRequested();
+            // Always keep natural chronological reading order for continuous next/prev chapter playback.
             var queue = _chapters.Where(c => c.Group == chapter.Group).ToArray();
             Selection = new OnlineSelection(source, item.Comic, queue, Array.IndexOf(queue, chapter), pages, initialPage);
             if (_shelf is not null && item.Cover is { } cover)
@@ -279,7 +385,7 @@ public partial class OnlineLibraryView : UserControl
         var busy = _queryBusy || _chapterBusy || _reading || _downloading;
         BusyBar.Visibility = CancelButton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         SourcePicker.IsEnabled = SearchBox.IsEnabled = ComicList.IsEnabled = GroupPicker.IsEnabled = ChapterList.IsEnabled = !_reading && !_downloading;
-        SearchButton.IsEnabled = PopularButton.IsEnabled = !_reading && !_downloading;
+        SearchButton.IsEnabled = PopularButton.IsEnabled = ChapterFilterBox.IsEnabled = ChapterSortButton.IsEnabled = !_reading && !_downloading;
         BackButton.IsEnabled = !_reading && !_addingToShelf;
         SourceSettingsButton.IsEnabled = !_reading && !_downloading;
         CancelButton.Content = _downloading ? "暂停下载" : "取消";
@@ -308,9 +414,9 @@ public partial class OnlineLibraryView : UserControl
         if (AddToShelfButton is null) return;
         var added = Source is { } source && ComicList.SelectedItem is OnlineComicItem item &&
             _shelf?.Find(source.Id, item.Comic.Id)?.IsOnShelf == true;
-        AddToShelfButton.Content = added ? "已收藏" : "收藏到书架";
+        AddToShelfButton.Content = added ? "已收藏（点击移出）" : "收藏到书架";
         AddToShelfButton.IsEnabled = _shelf is not null && Source is not null && ComicList.SelectedItem is OnlineComicItem
-            && !added && !_reading && !_addingToShelf;
+            && !_reading && !_addingToShelf;
     }
 
     private async void AddToShelf_Click(object sender, RoutedEventArgs e)
@@ -320,6 +426,14 @@ public partial class OnlineLibraryView : UserControl
         UpdateShelfButton();
         try
         {
+            var currentlyAdded = _shelf.Find(source.Id, item.Comic.Id)?.IsOnShelf == true;
+            if (currentlyAdded)
+            {
+                await _shelf.SetOnShelfAsync(source.Id, item.Comic.Id, false);
+                Status.Text = "已移出在线书架，阅读进度已保留。";
+                return;
+            }
+
             OnlineReadingProgress? progress = null;
             if (_previous is { } previous && previous.Source.Id == source.Id && previous.Comic.Id == item.Comic.Id)
             {
@@ -331,7 +445,7 @@ public partial class OnlineLibraryView : UserControl
             if (item.Cover is { } cover)
                 await _shelf.SaveCoverAsync(source.Id, item.Comic.Id, OnlineShelfItem.EncodeCover(cover));
         }
-        catch (Exception exception) { Status.Text = "保存书架失败：" + exception.Message; }
+        catch (Exception exception) { Status.Text = "更新书架失败：" + exception.Message; }
         finally { _addingToShelf = false; UpdateShelfButton(); }
     }
 
@@ -341,20 +455,61 @@ public partial class OnlineLibraryView : UserControl
         source?.Dispose();
         source = null;
     }
+
     private async void Search_Click(object sender, RoutedEventArgs e) => await SearchAsync(false);
     private async void More_Click(object sender, RoutedEventArgs e) => await SearchAsync(true);
     private async void Popular_Click(object sender, RoutedEventArgs e) { SearchBox.Clear(); await SearchAsync(false); }
     private async void Search_KeyDown(object sender, KeyEventArgs e) { if (e.Key == Key.Enter) { e.Handled = true; await SearchAsync(false); } }
+    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e) =>
+        SearchClearButton.Visibility = string.IsNullOrEmpty(SearchBox.Text) ? Visibility.Collapsed : Visibility.Visible;
+    private async void SearchClear_Click(object sender, RoutedEventArgs e)
+    {
+        SearchBox.Clear();
+        SearchBox.Focus();
+        if (_keyword.Length > 0) await SearchAsync(false);
+    }
+
+    private void ChapterSort_Click(object sender, RoutedEventArgs e) => ToggleChapterOrder();
+
+    private void ChapterFilterBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_suppressChapterFilter) return;
+        ChapterFilterClearButton.Visibility = string.IsNullOrEmpty(ChapterFilterBox.Text) ? Visibility.Collapsed : Visibility.Visible;
+        ShowChapters();
+    }
+
+    private void ChapterFilterBox_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape && !string.IsNullOrEmpty(ChapterFilterBox.Text))
+        {
+            ChapterFilterBox.Clear();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Enter && ChapterList.SelectedItem is OnlineChapter)
+        {
+            e.Handled = true;
+            _ = ReadAsync();
+        }
+    }
+
+    private void ChapterFilterClear_Click(object sender, RoutedEventArgs e)
+    {
+        ChapterFilterBox.Clear();
+        ChapterFilterBox.Focus();
+    }
+
     private async void Source_Changed(object sender, SelectionChangedEventArgs e)
     {
         UpdateSourceSettingsButton();
         if (IsLoaded) await SearchAsync(false);
     }
+
     private void UpdateSourceSettingsButton()
     {
         if (SourceSettingsButton is not null)
             SourceSettingsButton.Visibility = Source is IConfigurableComicSource ? Visibility.Visible : Visibility.Collapsed;
     }
+
     private async void SourceSettings_Click(object sender, RoutedEventArgs e)
     {
         if (_reading || _downloading || Source is not IConfigurableComicSource source) return;
@@ -363,7 +518,9 @@ public partial class OnlineLibraryView : UserControl
         var dialog = new SourceSettingsWindow(source, new SourceSettingsStore(directory)) { Owner = Window.GetWindow(this) };
         if (dialog.ShowDialog() == true) await SearchAsync(false);
     }
+
     private void Group_Changed(object sender, SelectionChangedEventArgs e) => ShowChapters();
+
     private async void Chapter_Changed(object sender, SelectionChangedEventArgs e)
     {
         SetBusy();
@@ -377,12 +534,15 @@ public partial class OnlineLibraryView : UserControl
         }
         catch (Exception exception) { Status.Text = OnlineImageCache.DescribeError(exception); }
     }
+
     private async void Chapter_KeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Enter) { e.Handled = true; await ReadAsync(); }
     }
+
     private async void Read_Click(object sender, RoutedEventArgs e) => await ReadAsync();
     private async void Chapter_DoubleClick(object sender, MouseButtonEventArgs e) => await ReadAsync();
+
     private void Cancel_Click(object sender, RoutedEventArgs e)
     {
         if (_downloading)
@@ -396,19 +556,23 @@ public partial class OnlineLibraryView : UserControl
         Status.Text = "已取消，可以重新搜索或选择章节。";
         SetBusy();
     }
+
     private void Plugins_Click(object sender, RoutedEventArgs e)
     {
         Directory.CreateDirectory(_pluginDirectory);
         Process.Start(new ProcessStartInfo(_pluginDirectory) { UseShellExecute = true });
     }
+
     private void Website_Click(object sender, RoutedEventArgs e)
     {
         if (Source is { } source && source.Website.Scheme is "https" or "http")
             Process.Start(new ProcessStartInfo(source.Website.ToString()) { UseShellExecute = true });
     }
+
     public void Suspend()
     {
         _suspended = true;
+        StopBrowseScrollAnimation();
         _downloadCancellation?.Cancel();
         Cancel(ref _queryCancellation); Cancel(ref _chapterCancellation); Cancel(ref _pageCancellation); Cancel(ref _coverCancellation);
         _queryBusy = _chapterBusy = _reading = false;
@@ -459,6 +623,55 @@ public partial class OnlineLibraryView : UserControl
             e.VerticalChange > 0 && e.OriginalSource is ScrollViewer scroll &&
             scroll.ScrollableHeight - scroll.VerticalOffset < 400)
             await SearchAsync(true);
+    }
+
+    private void ComicList_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) return;
+        var scroller = FindGamepadScrollViewer(ComicList);
+        if (scroller is null || scroller.ScrollableHeight <= 0) return;
+
+        const double speedMultiplier = 1.65;
+        var current = scroller.VerticalOffset;
+        var baseTarget = _isBrowseScrollAnimating ? _browseScrollTarget : current;
+        var target = Math.Clamp(baseTarget - e.Delta * speedMultiplier, 0, scroller.ScrollableHeight);
+        if (Math.Abs(target - current) < 0.5) return;
+
+        _browseScrollStart = current;
+        _browseScrollTarget = target;
+        _browseScrollStartedAt = DateTime.UtcNow;
+        var distance = Math.Abs(target - current);
+        _browseScrollDuration = TimeSpan.FromMilliseconds(Math.Clamp(135 + distance * 0.16, 150, 250));
+
+        if (!_isBrowseScrollAnimating)
+        {
+            _isBrowseScrollAnimating = true;
+            CompositionTarget.Rendering += AnimateBrowseScroll;
+        }
+        e.Handled = true;
+    }
+
+    private void AnimateBrowseScroll(object? sender, EventArgs e)
+    {
+        var scroller = FindGamepadScrollViewer(ComicList);
+        if (scroller is null)
+        {
+            StopBrowseScrollAnimation();
+            return;
+        }
+
+        var progress = Math.Clamp(
+            (DateTime.UtcNow - _browseScrollStartedAt).TotalMilliseconds / _browseScrollDuration.TotalMilliseconds, 0, 1);
+        var eased = 1 - Math.Pow(1 - progress, 3);
+        scroller.ScrollToVerticalOffset(_browseScrollStart + (_browseScrollTarget - _browseScrollStart) * eased);
+        if (progress >= 1) StopBrowseScrollAnimation();
+    }
+
+    private void StopBrowseScrollAnimation()
+    {
+        if (!_isBrowseScrollAnimating) return;
+        CompositionTarget.Rendering -= AnimateBrowseScroll;
+        _isBrowseScrollAnimating = false;
     }
 
     private void Chapters_Click(object sender, RoutedEventArgs e)
@@ -562,6 +775,7 @@ public partial class OnlineLibraryView : UserControl
         catch (Exception exception) { Status.Text = OnlineImageCache.DescribeError(exception); }
         finally { if (_chapterCancellation == cancellation) { _chapterBusy = false; SetBusy(); } }
     }
+
     private sealed record GroupItem(string Id, string Name) { public override string ToString() => Name; }
     private sealed record SourceItem(IComicSource Source)
     {

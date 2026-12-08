@@ -7,6 +7,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using PAPERLEAP.Domain;
+using PAPERLEAP.Input;
 using PAPERLEAP.Rendering;
 using PAPERLEAP.ViewModels;
 
@@ -45,10 +46,10 @@ public sealed class ReaderResponsivenessTests
     });
 
     [Fact]
-    public Task KeyboardNavigation_StartsAnimationWhileLoadingAndLatestInputWins() => RunOnDispatcherAsync(async () =>
+    public Task KeyboardNavigation_StartsAnimationWhileLoadingAndLatestInputWins() => WpfAppTestHost.RunAsync(async () =>
     {
-        var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-        app.InitializeComponent();
+        // Shared WPF Application initialized by WpfAppTestHost.
+
         var window = new MainWindow();
         using var source = new HwndSource(new HwndSourceParameters("Reader input regression")
             { WindowStyle = 0, Width = 1, Height = 1 });
@@ -152,7 +153,24 @@ public sealed class ReaderResponsivenessTests
                     reader.GoToPage(2);
                     InvokeWindow("HandleReaderClick", left ? 0.1 : 0.9);
                     AssertTurn(left, rtl);
+
+                    reader.GoToPage(2);
+                    InvokeWindow("HandleGamepadCommand", left ? GamepadCommand.Left : GamepadCommand.Right);
+                    AssertTurn(left, rtl);
                 }
+                reader.GoToPage(2);
+                InvokeWindow("HandleGamepadCommand", GamepadCommand.Next);
+                Assert.Equal(3, reader.CurrentPage);
+                InvokeWindow("HandleGamepadCommand", GamepadCommand.Previous);
+                Assert.Equal(2, reader.CurrentPage);
+                InvokeWindow("HandleGamepadCommand", GamepadCommand.Confirm);
+                Assert.Equal(3, reader.CurrentPage);
+
+                // An inactive window must ignore a connected controller's input.
+                Assert.False(window.IsActive);
+                InvokeWindow("ProcessGamepadSample", 0, default(GamepadState));
+                InvokeWindow("ProcessGamepadSample", 0, new GamepadState(GamepadButtons.RightShoulder));
+                Assert.Equal(3, reader.CurrentPage);
                 reader.GoToPage(2);
                 PressKey(Key.PageDown);
                 Assert.Equal(3, reader.CurrentPage);
@@ -173,11 +191,27 @@ public sealed class ReaderResponsivenessTests
                 Assert.False(ScrollReader(0).Handled);
             }
             InvokeWindow("ToggleFullScreen");
+
             var pageBeforeCenterClick = reader.CurrentPage;
             InvokeWindow("HandleReaderClick", 0.5);
             Assert.Equal(pageBeforeCenterClick, reader.CurrentPage);
             Assert.Equal(Visibility.Visible, toolbar.Visibility);
             InvokeWindow("ToggleFullScreen");
+
+            var gamepadZoom = reader.Zoom;
+            InvokeWindow("HandleGamepadCommand", GamepadCommand.ZoomIn);
+            Assert.True(reader.Zoom > gamepadZoom);
+            InvokeWindow("HandleGamepadCommand", GamepadCommand.ZoomOut);
+            Assert.Equal(gamepadZoom, reader.Zoom, 6);
+            InvokeWindow("HandleGamepadCommand", GamepadCommand.ReaderMode);
+            Assert.Equal(ReaderMode.DoublePage, reader.ReaderMode);
+            Assert.True(((RadioButton)window.FindName("DoublePageOption")).IsChecked);
+            InvokeWindow("HandleGamepadCommand", GamepadCommand.FullScreen);
+            Assert.Equal(Visibility.Collapsed, toolbar.Visibility);
+            InvokeWindow("HandleGamepadCommand", GamepadCommand.Toolbar);
+            Assert.Equal(Visibility.Visible, toolbar.Visibility);
+            InvokeWindow("HandleGamepadCommand", GamepadCommand.Back);
+            Assert.Equal(Visibility.Visible, window.FindName("TitleBar") is UIElement titleBar ? titleBar.Visibility : Visibility.Collapsed);
 
             void AssertTurn(bool left, bool rtl)
             {
@@ -194,7 +228,7 @@ public sealed class ReaderResponsivenessTests
         finally
         {
             window.Close();
-            app.Shutdown();
+
         }
 
         void PressNext() => PressKey(Key.Left);

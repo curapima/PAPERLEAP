@@ -38,6 +38,7 @@ dotnet publish $projectFile `
     --nologo `
     -p:PublishSingleFile=true `
     -p:IncludeNativeLibrariesForSelfExtract=true `
+    -p:PublishReadyToRun=true `
     -p:DebugType=None `
     -p:DebugSymbols=false
 

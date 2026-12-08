@@ -58,7 +58,40 @@ public sealed class PageRenderService : IDisposable, IAsyncDisposable
         return Math.Clamp(available / 6, minimum, maximum);
     }
 
-    public async Task<RenderOutcome> GetAsync(
+    public bool TryGetCached(
+        RenderRequest request,
+        out RenderOutcome? outcome,
+        bool recordMiss = false)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ArgumentNullException.ThrowIfNull(request);
+
+        var normalized = Normalize(request);
+        var key = RenderKey.From(normalized);
+        var retention = GetRetention(normalized.Priority);
+        if (_cache.TryGet(key, out var cached, retention, recordMiss) && cached is not null)
+        {
+            outcome = new RenderOutcome(cached, true, TimeSpan.Zero, normalized);
+            return true;
+        }
+
+        outcome = null;
+        return false;
+    }
+
+    public bool IsCached(RenderRequest request)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return false;
+        }
+
+        ArgumentNullException.ThrowIfNull(request);
+        var normalized = Normalize(request);
+        return _cache.ContainsKey(RenderKey.From(normalized));
+    }
+
+    public Task<RenderOutcome> GetAsync(
         RenderRequest request,
         CancellationToken cancellationToken)
     {
@@ -71,9 +104,18 @@ public sealed class PageRenderService : IDisposable, IAsyncDisposable
         var retention = GetRetention(normalized.Priority);
         if (_cache.TryGet(key, out var cached, retention) && cached is not null)
         {
-            return new RenderOutcome(cached, true, TimeSpan.Zero, normalized);
+            return Task.FromResult(new RenderOutcome(cached, true, TimeSpan.Zero, normalized));
         }
 
+        return GetSlowAsync(request, normalized, key, cancellationToken);
+    }
+
+    private async Task<RenderOutcome> GetSlowAsync(
+        RenderRequest request,
+        RenderRequest normalized,
+        RenderKey key,
+        CancellationToken cancellationToken)
+    {
         var candidate = new RenderOperation(key, normalized, _document.SupportsRenderCancellation);
         var operation = _inFlight.GetOrAdd(key, candidate);
         if (ReferenceEquals(operation, candidate))
@@ -158,7 +200,9 @@ public sealed class PageRenderService : IDisposable, IAsyncDisposable
             (int)Math.Ceiling(request.TargetPixelWidth / (double)WidthBucket) * WidthBucket,
             128,
             request.Region.IsFull ? 12_288 : 262_144);
-        return request with { TargetPixelWidth = bucketedWidth };
+        return request.TargetPixelWidth == bucketedWidth
+            ? request
+            : request with { TargetPixelWidth = bucketedWidth };
     }
 
     private void Enqueue(RenderOperation operation, RenderPriority priority)

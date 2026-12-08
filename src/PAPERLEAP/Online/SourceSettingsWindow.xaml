@@ -2,38 +2,59 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="源设置" Width="600" SizeToContent="Height" MaxHeight="850" ResizeMode="NoResize"
-        WindowStartupLocation="CenterOwner" Background="White">
-  <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="28">
-    <TextBlock x:Name="Heading" FontSize="22" FontWeight="SemiBold" Margin="0,0,0,20"/>
-    <StackPanel x:Name="AccountPanel" Visibility="Collapsed" Margin="0,0,0,18">
-      <TextBlock Text="登录 Komiic 账号" FontWeight="SemiBold"/>
-      <TextBlock Text="邮箱" Margin="0,8,0,4"/>
-      <TextBox x:Name="EmailBox" Padding="8" Margin="0,0,0,8" AutomationProperties.Name="Komiic 邮箱" ToolTip="Komiic 邮箱"/>
-      <TextBlock Text="密码" Margin="0,0,0,4"/>
-      <PasswordBox x:Name="AccountPasswordBox" Padding="8" Margin="0,0,0,8" AutomationProperties.Name="Komiic 密码" ToolTip="Komiic 密码"/>
-      <WrapPanel>
-        <Button x:Name="LoginButton" Content="登录并读取额度" Click="Login_Click"/>
-        <Button x:Name="QuotaButton" Content="查询额度" Click="Quota_Click" Margin="8,0,0,0"/>
-        <Button Content="打开原站" Click="Website_Click" Margin="8,0,0,0"/>
-      </WrapPanel>
-      <TextBlock Text="密码仅用于向原站登录，不保存。登录成功后点击“保存”启用账号。" Foreground="#777777" TextWrapping="Wrap" Margin="0,8,0,0"/>
-      <TextBlock x:Name="QuotaText" TextWrapping="Wrap" Margin="0,8,0,0"/>
+        WindowStartupLocation="CenterOwner" Background="#FAFAFA"
+        UseLayoutRounding="True" SnapsToDevicePixels="True">
+  <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <StackPanel Margin="28,24,28,26">
+      <TextBlock x:Name="Heading" FontSize="22" FontWeight="SemiBold" Margin="0,0,0,18" />
+
+      <Border x:Name="AccountPanel" Visibility="Collapsed" Margin="0,0,0,18" Padding="18"
+              Background="#FFFFFF" BorderBrush="{StaticResource SubtleBorder}" BorderThickness="1" CornerRadius="12">
+        <StackPanel>
+          <TextBlock Text="登录 Komiic 账号" FontSize="14" FontWeight="SemiBold" />
+          <TextBlock Text="邮箱" Margin="0,12,0,5" FontSize="12" Foreground="{StaticResource SecondaryText}" />
+          <TextBox x:Name="EmailBox" Height="36" Margin="0,0,0,10" Tag="输入 Komiic 注册邮箱"
+                   AutomationProperties.Name="Komiic 邮箱" ToolTip="Komiic 邮箱" />
+          <TextBlock Text="密码" Margin="0,2,0,5" FontSize="12" Foreground="{StaticResource SecondaryText}" />
+          <PasswordBox x:Name="AccountPasswordBox" Height="36" Margin="0,0,0,12"
+                       AutomationProperties.Name="Komiic 密码" ToolTip="Komiic 密码" />
+          <WrapPanel>
+            <Button x:Name="LoginButton" Content="登录并读取额度" Style="{StaticResource PrimaryButton}" Padding="14,7" Click="Login_Click" />
+            <Button x:Name="QuotaButton" Content="查询额度" Style="{StaticResource OutlinedButton}" Click="Quota_Click" Margin="8,0,0,0" />
+            <Button Content="打开原站" Click="Website_Click" Margin="8,0,0,0" />
+          </WrapPanel>
+          <TextBlock Text="密码仅用于向原站登录，不保存。登录成功后点击“保存”启用账号。"
+                     Foreground="{StaticResource SecondaryText}" FontSize="11.5" TextWrapping="Wrap" Margin="0,10,0,0" />
+          <TextBlock x:Name="QuotaText" TextWrapping="Wrap" FontSize="12" Margin="0,8,0,0" />
+        </StackPanel>
+      </Border>
+
+      <Border Padding="18" Background="#FFFFFF" BorderBrush="{StaticResource SubtleBorder}" BorderThickness="1" CornerRadius="12">
+        <StackPanel>
+          <TextBlock Text="接口地址" FontWeight="SemiBold" FontSize="13" />
+          <TextBox x:Name="ApiBox" Height="36" Margin="0,8,0,8" Tag="https://..." AutomationProperties.Name="接口地址" />
+          <TextBlock x:Name="ApiHint" Text="通常保持默认；源更换线路时，可填写包含 API 路径的新地址。"
+                     Foreground="{StaticResource SecondaryText}" FontSize="11.5" TextWrapping="Wrap" />
+
+          <Border Height="1" Background="#F0F0F0" Margin="0,18" />
+
+          <TextBlock Text="登录令牌（可选）" FontWeight="SemiBold" FontSize="13" />
+          <PasswordBox x:Name="TokenBox" Height="36" Margin="0,8,0,8" AutomationProperties.Name="登录令牌" />
+          <TextBlock x:Name="TokenHint" Foreground="{StaticResource SecondaryText}" FontSize="11.5" TextWrapping="Wrap" />
+          <TextBlock Text="留空使用游客模式。令牌会在本机加密保存，仅用于此源的接口请求；浏览器登录状态不会自动导入。"
+                     Foreground="{StaticResource MutedText}" FontSize="11.5" Margin="0,6,0,0" TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
+
+      <TextBlock x:Name="ErrorText" Foreground="#B42318" TextWrapping="Wrap" FontSize="12" Margin="2,14,2,0" />
+
+      <DockPanel Margin="0,16,0,0">
+        <Button Content="恢复默认" Style="{StaticResource OutlinedButton}" Click="Reset_Click" DockPanel.Dock="Left" />
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+          <Button Content="取消" IsCancel="True" Margin="0,0,8,0" />
+          <Button x:Name="SaveButton" Content="保存" Click="Save_Click" IsDefault="True" Style="{StaticResource PrimaryButton}" />
+        </StackPanel>
+      </DockPanel>
     </StackPanel>
-    <TextBlock Text="接口地址" FontWeight="SemiBold"/>
-    <TextBox x:Name="ApiBox" Padding="8" Margin="0,8,0,8" AutomationProperties.Name="接口地址"/>
-    <TextBlock x:Name="ApiHint" Text="通常保持默认；源更换线路时，可填写包含 API 路径的新地址。" Foreground="#777777" TextWrapping="Wrap"/>
-    <TextBlock Text="登录令牌（可选）" FontWeight="SemiBold" Margin="0,20,0,0"/>
-    <PasswordBox x:Name="TokenBox" Padding="8" Margin="0,8,0,8" AutomationProperties.Name="登录令牌"/>
-    <TextBlock x:Name="TokenHint" Foreground="#777777" TextWrapping="Wrap"/>
-    <TextBlock Text="留空使用游客模式。令牌会在本机加密保存，仅用于此源的接口请求；浏览器登录状态不会自动导入。"
-               Foreground="#777777" Margin="0,8,0,0" TextWrapping="Wrap"/>
-    <TextBlock x:Name="ErrorText" Foreground="#B42318" TextWrapping="Wrap" Margin="0,16,0,0"/>
-    <DockPanel Margin="0,18,0,0">
-      <Button Content="恢复默认" Click="Reset_Click" DockPanel.Dock="Left"/>
-      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-        <Button Content="取消" IsCancel="True" Margin="0,0,8,0"/>
-        <Button x:Name="SaveButton" Content="保存" Click="Save_Click" IsDefault="True" Style="{StaticResource PrimaryButton}"/>
-      </StackPanel>
-    </DockPanel>
-  </StackPanel></ScrollViewer>
+  </ScrollViewer>
 </Window>

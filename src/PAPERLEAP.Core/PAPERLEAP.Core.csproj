@@ -6,6 +6,7 @@
     <RootNamespace>PAPERLEAP</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="Input\**\*.cs" />
     <Compile Include="..\PAPERLEAP\Domain\**\*.cs" Link="Domain\%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="..\PAPERLEAP\Rendering\*.cs"
              Exclude="..\PAPERLEAP\Rendering\WpfBitmapAdapter.cs;..\PAPERLEAP\Rendering\ComicDocumentFactory.cs"

@@ -5,8 +5,7 @@ using PAPERLEAP.Rendering;
 using PAPERLEAP.Rendering.Images;
 using PAPERLEAP.Domain;
 using PAPERLEAP.ViewModels;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
+using SkiaSharp;
 
 namespace PAPERLEAP.Tests;
 
@@ -16,9 +15,7 @@ public sealed class OnlineImageTests
     public Task NavigatingIntoActivePrefetch_PreservesTheDownload() => ReaderResponsivenessTests.RunOnDispatcherAsync(async () =>
     {
         using var folder = new TestFolder();
-        using var image = new Image<Bgra32>(60, 90);
-        using var stream = new MemoryStream();
-        image.SaveAsPng(stream);
+        var pngBytes = EncodeImage(60, 90, SKColors.Black, SKEncodedImageFormat.Png);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var nextPageDownloads = 0;
@@ -32,7 +29,7 @@ public sealed class OnlineImageTests
                 try { await release.Task.WaitAsync(token); }
                 catch (OperationCanceledException) { Interlocked.Increment(ref cancellations); throw; }
             }
-            return Bytes(stream.ToArray(), "image/png");
+            return Bytes(pngBytes, "image/png");
         }));
         using var reader = new ReaderViewModel { ReaderMode = ReaderMode.SinglePage };
         await reader.OpenAsync(() => new OnlineComicDocument("test", "comic", "chapter",
@@ -60,9 +57,7 @@ public sealed class OnlineImageTests
     public async Task SkippingStalledOnlinePage_CancelsHttpAndRendersLatestPage()
     {
         using var folder = new TestFolder();
-        using var image = new Image<Bgra32>(60, 90);
-        using var stream = new MemoryStream();
-        image.SaveAsPng(stream);
+        var pngBytes = EncodeImage(60, 90, SKColors.Black, SKEncodedImageFormat.Png);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var cache = new OnlineImageCache(folder.Path, new StubHandler(async (request, token) =>
@@ -73,7 +68,7 @@ public sealed class OnlineImageTests
                 try { await Task.Delay(Timeout.Infinite, token); }
                 catch (OperationCanceledException) { cancelled.TrySetResult(); throw; }
             }
-            return Bytes(stream.ToArray(), "image/png");
+            return Bytes(pngBytes, "image/png");
         }));
         var document = new OnlineComicDocument("test", "comic", "chapter", [Page("slow"), Page("fast")], cache);
         await using var renderer = new PageRenderService(document); // just one worker, to detect head-of-line blocking
@@ -87,6 +82,14 @@ public sealed class OnlineImageTests
         await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(2));
         Assert.Equal(128, latest.Page.Width);
         Assert.Single(Directory.GetFiles(folder.Path, "*.image"));
+    }
+
+    private static byte[] EncodeImage(int width, int height, SKColor color, SKEncodedImageFormat format)
+    {
+        using var bitmap = new SKBitmap(width, height);
+        bitmap.Erase(color);
+        using var data = bitmap.Encode(format, 95);
+        return data.ToArray();
     }
 
     private static OnlinePage Page(string id = "1") => new(id, new Uri("https://example.test/" + id), 60, 90,
@@ -178,14 +181,13 @@ public sealed class OnlineImageTests
     public async Task ChapterDecodesJpegAndWebPWithoutDownloadingOtherPages(bool webp)
     {
         using var folder = new TestFolder();
-        using var image = new Image<Bgra32>(60, 90, new Bgra32(200, 80, 30));
-        using var stream = new MemoryStream();
-        if (webp) image.SaveAsWebp(stream); else image.SaveAsJpeg(stream);
+        var encoded = EncodeImage(60, 90, new SKColor(200, 80, 30),
+            webp ? SKEncodedImageFormat.Webp : SKEncodedImageFormat.Jpeg);
         var calls = 0;
         using var cache = new OnlineImageCache(folder.Path, new StubHandler((_, _) =>
         {
             calls++;
-            return Task.FromResult(Bytes(stream.ToArray(), webp ? "image/webp" : "image/jpeg"));
+            return Task.FromResult(Bytes(encoded, webp ? "image/webp" : "image/jpeg"));
         }));
         using IPagedDocument document = new OnlineComicDocument("test", "comic", "chapter", [Page(), Page("2")], cache);
         Assert.Equal(2, document.PageCount);

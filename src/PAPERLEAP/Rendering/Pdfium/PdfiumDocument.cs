@@ -10,11 +10,14 @@ public sealed class PdfiumDocument : IPagedDocument
     private const int MaxVirtualPageDimension = 262_144;
     private const long MaxRenderPixels = 36_000_000;
     private const int PdfRenderAnnotations = 0x01;
-    private const int MetadataYieldDelayMilliseconds = 8;
+    private const int MetadataBatchSize = 32;
+    private const int MetadataYieldDelayMilliseconds = 4;
     private readonly object _documentGate = PdfiumRuntime.SyncRoot;
     private readonly FpdfDocumentT _document;
     private readonly PageMetadata[] _pages;
     private readonly bool[] _pageMetadataLoaded;
+    private FpdfPageT? _cachedPage;
+    private int _cachedPageIndex = -1;
     private int _renderWaiters;
     private int _loadedPageMetadataCount;
     private bool _disposed;
@@ -33,6 +36,10 @@ public sealed class PdfiumDocument : IPagedDocument
     public int PageCount => Snapshot.PageCount;
 
     public int LoadedPageMetadataCount => Volatile.Read(ref _loadedPageMetadataCount);
+
+    // PDFium serializes on a process-global SyncRoot, so opening a second document handle
+    // cannot increase parallelism and only doubles open latency and document RAM.
+    public bool SupportsIsolatedPrefetchHandle => false;
 
     public static PdfiumDocument Open(string filePath, string? password = null)
     {
@@ -77,6 +84,11 @@ public sealed class PdfiumDocument : IPagedDocument
     public PageSize GetPageSize(int pageIndex)
     {
         ValidatePage(pageIndex);
+        if (Volatile.Read(ref _pageMetadataLoaded[pageIndex]))
+        {
+            return _pages[pageIndex].Size;
+        }
+
         lock (_documentGate)
         {
             ThrowIfDisposed();
@@ -87,13 +99,16 @@ public sealed class PdfiumDocument : IPagedDocument
     public Task WarmPageMetadataAsync(int startPageIndex, CancellationToken cancellationToken)
     {
         var firstPage = Math.Clamp(startPageIndex, 0, PageCount);
+        if (firstPage >= PageCount) return Task.CompletedTask;
+
         return Task.Run(async () =>
         {
-            for (var pageIndex = firstPage; pageIndex < PageCount; pageIndex++)
+            var pageIndex = firstPage;
+            while (pageIndex < PageCount)
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                // Interactive rendering always wins access to the shared PDFium document.
+                // Interactive rendering always wins access to the shared PDFium runtime.
                 while (Volatile.Read(ref _renderWaiters) > 0)
                 {
                     await Task.Delay(MetadataYieldDelayMilliseconds, cancellationToken)
@@ -103,20 +118,31 @@ public sealed class PdfiumDocument : IPagedDocument
                 lock (_documentGate)
                 {
                     ThrowIfDisposed();
-                    try
+                    for (var batch = 0; batch < MetadataBatchSize && pageIndex < PageCount; batch++, pageIndex++)
                     {
-                        _ = GetOrLoadPageSizeLocked(pageIndex);
-                    }
-                    catch (InvalidDataException)
-                    {
-                        // Keep the cover-sized placeholder. If the user navigates here,
-                        // the foreground path will retry and surface the page-specific error.
+                        if (Volatile.Read(ref _renderWaiters) > 0)
+                        {
+                            break;
+                        }
+
+                        if (Volatile.Read(ref _pageMetadataLoaded[pageIndex]))
+                        {
+                            continue;
+                        }
+
+                        try
+                        {
+                            _ = GetOrLoadPageSizeLocked(pageIndex);
+                        }
+                        catch (InvalidDataException)
+                        {
+                            // Keep the cover-sized placeholder. If the user navigates here,
+                            // the foreground path will retry and surface the page-specific error.
+                        }
                     }
                 }
 
-                // Avoid turning a progressive metadata pass into continuous disk/CPU pressure.
-                await Task.Delay(MetadataYieldDelayMilliseconds, cancellationToken)
-                    .ConfigureAwait(false);
+                await Task.Yield();
             }
         }, cancellationToken);
     }
@@ -130,6 +156,7 @@ public sealed class PdfiumDocument : IPagedDocument
                 return;
             }
 
+            CloseCachedPageLocked();
             fpdfview.FPDF_CloseDocument(_document);
             _disposed = true;
             PdfiumRuntime.ReleaseDocument();
@@ -151,7 +178,7 @@ public sealed class PdfiumDocument : IPagedDocument
         pageMetadataLoaded = new bool[pageCount];
         var firstPageSize = ReadPageSize(0);
         pages[0] = new PageMetadata(0, firstPageSize);
-        pageMetadataLoaded[0] = true;
+        Volatile.Write(ref pageMetadataLoaded[0], true);
         _loadedPageMetadataCount = 1;
 
         // Unread pages temporarily use the cover's aspect ratio. Their real size is filled
@@ -175,84 +202,76 @@ public sealed class PdfiumDocument : IPagedDocument
                 ThrowIfDisposed();
                 cancellationToken.ThrowIfCancellationRequested();
 
-                var page = fpdfview.FPDF_LoadPage(_document, request.PageIndex)
-                    ?? throw new InvalidDataException($"无法读取第 {request.PageIndex + 1} 页。");
+                var page = LoadOrReusePageLocked(request.PageIndex);
+                var pageSize = GetOrLoadPageSizeLocked(request.PageIndex);
+                var maxVirtualWidth = request.Region.IsFull
+                    ? MaxFullPageDimension
+                    : MaxVirtualPageDimension;
+                var fullWidth = Math.Clamp(request.TargetPixelWidth, 128, maxVirtualWidth);
+                var fullHeight = Math.Clamp(
+                    (int)Math.Ceiling(fullWidth * pageSize.Height / Math.Max(pageSize.Width, 1)),
+                    1,
+                    MaxVirtualPageDimension);
+
+                var outputWidth = Math.Max(1, (int)Math.Ceiling(fullWidth * request.Region.Width));
+                var outputHeight = Math.Max(1, (int)Math.Ceiling(fullHeight * request.Region.Height));
+                var pixelCount = (long)outputWidth * outputHeight;
+                if (pixelCount > MaxRenderPixels)
+                {
+                    var scale = Math.Sqrt(MaxRenderPixels / (double)pixelCount);
+                    fullWidth = Math.Max(1, (int)(fullWidth * scale));
+                    fullHeight = Math.Max(1, (int)(fullHeight * scale));
+                    outputWidth = Math.Max(1, (int)Math.Ceiling(fullWidth * request.Region.Width));
+                    outputHeight = Math.Max(1, (int)Math.Ceiling(fullHeight * request.Region.Height));
+                }
+
+                var stride = checked(outputWidth * 4);
+                var bytes = GC.AllocateUninitializedArray<byte>(checked(stride * outputHeight));
+                var bufferHandle = GCHandle.Alloc(bytes, GCHandleType.Pinned);
                 try
                 {
-                    var pageSize = GetOrLoadPageSizeLocked(request.PageIndex);
-                    var maxVirtualWidth = request.Region.IsFull
-                        ? MaxFullPageDimension
-                        : MaxVirtualPageDimension;
-                    var fullWidth = Math.Clamp(request.TargetPixelWidth, 128, maxVirtualWidth);
-                    var fullHeight = Math.Clamp(
-                        (int)Math.Ceiling(fullWidth * pageSize.Height / Math.Max(pageSize.Width, 1)),
-                        1,
-                        MaxVirtualPageDimension);
-
-                    var outputWidth = Math.Max(1, (int)Math.Ceiling(fullWidth * request.Region.Width));
-                    var outputHeight = Math.Max(1, (int)Math.Ceiling(fullHeight * request.Region.Height));
-                    var pixelCount = (long)outputWidth * outputHeight;
-                    if (pixelCount > MaxRenderPixels)
-                    {
-                        var scale = Math.Sqrt(MaxRenderPixels / (double)pixelCount);
-                        fullWidth = Math.Max(1, (int)(fullWidth * scale));
-                        fullHeight = Math.Max(1, (int)(fullHeight * scale));
-                        outputWidth = Math.Max(1, (int)Math.Ceiling(fullWidth * request.Region.Width));
-                        outputHeight = Math.Max(1, (int)Math.Ceiling(fullHeight * request.Region.Height));
-                    }
-
-                    var stride = checked(outputWidth * 4);
-                    var bytes = GC.AllocateUninitializedArray<byte>(checked(stride * outputHeight));
-                    var bufferHandle = GCHandle.Alloc(bytes, GCHandleType.Pinned);
+                    var bitmap = fpdfview.FPDFBitmapCreateEx(
+                        outputWidth,
+                        outputHeight,
+                        (int)FPDFBitmapFormat.BGRA,
+                        bufferHandle.AddrOfPinnedObject(),
+                        stride) ?? throw new OutOfMemoryException("无法创建 PDF 页面位图。");
                     try
                     {
-                        var bitmap = fpdfview.FPDFBitmapCreateEx(
+                        _ = fpdfview.FPDFBitmapFillRect(
+                            bitmap,
+                            0,
+                            0,
                             outputWidth,
                             outputHeight,
-                            (int)FPDFBitmapFormat.BGRA,
-                            bufferHandle.AddrOfPinnedObject(),
-                            stride) ?? throw new OutOfMemoryException("无法创建 PDF 页面位图。");
-                        try
-                        {
-                            _ = fpdfview.FPDFBitmapFillRect(
-                                bitmap,
-                                0,
-                                0,
-                                outputWidth,
-                                outputHeight,
-                                request.BackgroundColor);
+                            request.BackgroundColor);
 
-                            var startX = -(int)Math.Round(fullWidth * request.Region.X);
-                            var startY = -(int)Math.Round(fullHeight * request.Region.Y);
-                            var nativeFlags = request.Flags.HasFlag(RenderFlags.Annotations)
-                                ? PdfRenderAnnotations
-                                : 0;
-                            fpdfview.FPDF_RenderPageBitmap(
-                                bitmap,
-                                page,
-                                startX,
-                                startY,
-                                fullWidth,
-                                fullHeight,
-                                0,
-                                nativeFlags);
+                        var startX = -(int)Math.Round(fullWidth * request.Region.X);
+                        var startY = -(int)Math.Round(fullHeight * request.Region.Y);
+                        var nativeFlags = request.Flags.HasFlag(RenderFlags.Annotations)
+                            ? PdfRenderAnnotations
+                            : 0;
+                        fpdfview.FPDF_RenderPageBitmap(
+                            bitmap,
+                            page,
+                            startX,
+                            startY,
+                            fullWidth,
+                            fullHeight,
+                            0,
+                            nativeFlags);
 
-                            cancellationToken.ThrowIfCancellationRequested();
-                            return new RenderedPage(outputWidth, outputHeight, stride, bytes);
-                        }
-                        finally
-                        {
-                            fpdfview.FPDFBitmapDestroy(bitmap);
-                        }
+                        cancellationToken.ThrowIfCancellationRequested();
+                        return new RenderedPage(outputWidth, outputHeight, stride, bytes);
                     }
                     finally
                     {
-                        bufferHandle.Free();
+                        fpdfview.FPDFBitmapDestroy(bitmap);
                     }
                 }
                 finally
                 {
-                    fpdfview.FPDF_ClosePage(page);
+                    bufferHandle.Free();
                 }
             }
         }
@@ -262,16 +281,43 @@ public sealed class PdfiumDocument : IPagedDocument
         }
     }
 
+    private FpdfPageT LoadOrReusePageLocked(int pageIndex)
+    {
+        if (_cachedPage is not null && _cachedPageIndex == pageIndex)
+        {
+            return _cachedPage;
+        }
+
+        CloseCachedPageLocked();
+        var loaded = fpdfview.FPDF_LoadPage(_document, pageIndex)
+            ?? throw new InvalidDataException($"无法读取第 {pageIndex + 1} 页。");
+        _cachedPage = loaded;
+        _cachedPageIndex = pageIndex;
+        return loaded;
+    }
+
+    private void CloseCachedPageLocked()
+    {
+        if (_cachedPage is null)
+        {
+            return;
+        }
+
+        fpdfview.FPDF_ClosePage(_cachedPage);
+        _cachedPage = null;
+        _cachedPageIndex = -1;
+    }
+
     private PageSize GetOrLoadPageSizeLocked(int pageIndex)
     {
-        if (_pageMetadataLoaded[pageIndex])
+        if (Volatile.Read(ref _pageMetadataLoaded[pageIndex]))
         {
             return _pages[pageIndex].Size;
         }
 
         var size = ReadPageSize(pageIndex);
         _pages[pageIndex] = new PageMetadata(pageIndex, size);
-        _pageMetadataLoaded[pageIndex] = true;
+        Volatile.Write(ref _pageMetadataLoaded[pageIndex], true);
         Interlocked.Increment(ref _loadedPageMetadataCount);
         return size;
     }

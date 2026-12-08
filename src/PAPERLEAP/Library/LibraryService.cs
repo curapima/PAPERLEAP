@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Windows.Media.Imaging;
 using PAPERLEAP.Domain;
@@ -10,12 +12,33 @@ namespace PAPERLEAP.Library;
 public sealed class LibraryService
 {
     private const long CoverCacheBudgetBytes = 96L * 1024 * 1024;
-    private readonly string _settingsPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "PAPERLEAP", "libraries.json");
+    private const long DiskCoverBudgetBytes = 256L * 1024 * 1024;
+    private const int CoverWidth = 360;
+    private readonly string _settingsPath;
+    private readonly string _diskCoverDirectory;
     private readonly ByteBudgetLruCache<CoverCacheKey, CoverCacheEntry> _coverCache =
         new(CoverCacheBudgetBytes, entry => entry.SizeBytes);
     private readonly ConcurrentDictionary<CoverCacheKey, Lazy<Task<CoverCacheEntry>>> _coverLoads = new();
+    private readonly object _diskIndexGate = new();
+    private readonly Dictionary<string, (long Length, long LastWriteTicks)> _diskIndex =
+        new(StringComparer.OrdinalIgnoreCase);
+    private long _diskTrackedBytes;
+    private bool _diskIndexInitialized;
+
+    public LibraryService()
+        : this(
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "PAPERLEAP", "libraries.json"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "PAPERLEAP", "cover-cache"))
+    {
+    }
+
+    public LibraryService(string settingsPath, string diskCoverDirectory)
+    {
+        _settingsPath = settingsPath;
+        _diskCoverDirectory = diskCoverDirectory;
+    }
 
     public IReadOnlyList<string> LoadRoots()
     {
@@ -49,27 +72,100 @@ public sealed class LibraryService
 
     public LibraryItemViewModel[] GetFolderItems(string folderPath)
     {
-        var imageBook = ImageComicDocument.DirectoryContainsImages(folderPath)
-            ? new[] { CreateImageFolderBookItem(folderPath) }
-            : [];
-        var childItems = SafeEnumerateDirectories(folderPath)
-            .OrderBy(path => path, NaturalStringComparer.Instance)
-            .Select(path => CreateFolderItem(path, isRoot: false));
-        var fileBooks = SafeEnumerateFiles(folderPath)
-            .Where(path => ComicFileTypes.IsPdf(path) || ComicFileTypes.IsArchive(path))
-            .OrderBy(path => path, NaturalStringComparer.Instance)
-            .Select(CreateBookItem);
-        return imageBook.Concat(childItems).Concat(fileBooks).ToArray();
+        // Single OS directory enumeration pass collects subdirectories, supported book files,
+        // and detects whether the folder itself contains images.
+        var hasImages = false;
+        var directories = new List<string>();
+        var books = new List<string>();
+        try
+        {
+            foreach (var entry in new DirectoryInfo(folderPath).EnumerateFileSystemInfos("*", SearchOption.TopDirectoryOnly))
+            {
+                if ((entry.Attributes & FileAttributes.Directory) != 0)
+                {
+                    directories.Add(entry.FullName);
+                }
+                else
+                {
+                    var name = entry.Name;
+                    if (!hasImages && ComicFileTypes.IsImage(name))
+                    {
+                        hasImages = true;
+                    }
+                    else if (ComicFileTypes.IsPdf(name) || ComicFileTypes.IsArchive(name))
+                    {
+                        books.Add(entry.FullName);
+                    }
+                }
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+
+        directories.Sort(NaturalStringComparer.Instance);
+        books.Sort(NaturalStringComparer.Instance);
+
+        var result = new LibraryItemViewModel[(hasImages ? 1 : 0) + directories.Count + books.Count];
+        var index = 0;
+        if (hasImages)
+        {
+            result[index++] = CreateImageFolderBookItem(folderPath);
+        }
+
+        foreach (var dir in directories)
+        {
+            result[index++] = CreateFolderItem(dir, isRoot: false);
+        }
+
+        foreach (var book in books)
+        {
+            result[index++] = CreateBookItem(book);
+        }
+
+        return result;
     }
 
     public string[] GetBooks(string folderPath)
     {
-        var books = SafeEnumerateFiles(folderPath)
-            .Where(path => ComicFileTypes.IsPdf(path) || ComicFileTypes.IsArchive(path))
-            .Concat(SafeEnumerateDirectories(folderPath)
-                .Where(ImageComicDocument.DirectoryContainsImages));
-        if (ImageComicDocument.DirectoryContainsImages(folderPath)) books = books.Append(folderPath);
-        return books.OrderBy(path => Path.GetFileName(path), NaturalStringComparer.Instance).ToArray();
+        var hasImages = false;
+        var books = new List<string>();
+        var directories = new List<string>();
+        try
+        {
+            foreach (var entry in new DirectoryInfo(folderPath).EnumerateFileSystemInfos("*", SearchOption.TopDirectoryOnly))
+            {
+                if ((entry.Attributes & FileAttributes.Directory) != 0)
+                {
+                    directories.Add(entry.FullName);
+                }
+                else if (ComicFileTypes.IsPdf(entry.Name) || ComicFileTypes.IsArchive(entry.Name))
+                {
+                    books.Add(entry.FullName);
+                }
+                else if (!hasImages && ComicFileTypes.IsImage(entry.Name))
+                {
+                    hasImages = true;
+                }
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+
+        foreach (var dir in directories)
+        {
+            if (ImageComicDocument.DirectoryContainsImages(dir))
+            {
+                books.Add(dir);
+            }
+        }
+
+        if (hasImages)
+        {
+            books.Add(folderPath);
+        }
+
+        books.Sort(NaturalStringComparer.Instance);
+        return books.ToArray();
     }
 
     public async Task PopulateCoversAsync(LibraryItemViewModel item, CancellationToken cancellationToken)
@@ -107,6 +203,7 @@ public sealed class LibraryService
         Name = new DirectoryInfo(path).Name,
         FullPath = path,
         IsFolder = true,
+        IsRoot = isRoot,
         TypeLabel = isRoot ? path : "文件夹"
     };
 
@@ -114,7 +211,7 @@ public sealed class LibraryService
     {
         try
         {
-            var key = GetCoverCacheKey(bookPath);
+            var key = await Task.Run(() => GetCoverCacheKey(bookPath), cancellationToken).ConfigureAwait(false);
             if (_coverCache.TryGet(key, out var cached) && cached is not null)
             {
                 return cached.Image;
@@ -138,7 +235,7 @@ public sealed class LibraryService
     {
         try
         {
-            var loaded = await LoadCoverAsync(bookPath).ConfigureAwait(false);
+            var loaded = await LoadCoverAsync(key, bookPath).ConfigureAwait(false);
             _coverCache.Set(key, loaded, CacheRetention.Normal);
             return loaded;
         }
@@ -148,23 +245,164 @@ public sealed class LibraryService
         }
     }
 
-    private static Task<CoverCacheEntry> LoadCoverAsync(string bookPath) => Task.Run(async () =>
+    private Task<CoverCacheEntry> LoadCoverAsync(CoverCacheKey key, string bookPath) => Task.Run(async () =>
     {
+        var diskFileName = GetDiskCoverFileName(key);
+        var diskPath = Path.Combine(_diskCoverDirectory, diskFileName);
+
+        // 1. Persistent disk thumbnail hit (~0.2-0.4ms vs 50-500ms opening PDF/7Z/CBZ).
+        if (TryLoadDiskCover(diskPath, out var diskBitmap))
+        {
+            return new CoverCacheEntry(diskBitmap);
+        }
+
         try
         {
-            using var document = ComicDocumentFactory.Open(bookPath);
-            var rendered = await document.RenderAsync(
-                new RenderRequest(0, 360, PageRegion.Full, RenderPurpose.Thumbnail,
-                    RenderPriority.Background), CancellationToken.None).ConfigureAwait(false);
-            return new CoverCacheEntry(WpfBitmapAdapter.ToBitmapSource(rendered));
+            // 2. Fast direct cover path for folders, single images, and ZIP/CBZ archives
+            // (skips sorting all entries, full document initialization, and double reads).
+            BitmapSource? cover = ImageComicDocument.TryLoadFastCover(bookPath, CoverWidth);
+            if (cover is null)
+            {
+                using var document = ComicDocumentFactory.Open(bookPath);
+                var rendered = await document.RenderAsync(
+                    new RenderRequest(0, CoverWidth, PageRegion.Full, RenderPurpose.Thumbnail,
+                        RenderPriority.Background), CancellationToken.None).ConfigureAwait(false);
+                cover = WpfBitmapAdapter.ToBitmapSource(rendered);
+            }
+
+            if (cover is not null)
+            {
+                // Persist thumbnail off the critical path so cold cover display never waits for JPEG encode/disk I/O.
+                _ = Task.Run(() => SaveDiskCoverBestEffort(diskFileName, diskPath, cover));
+            }
+
+            return new CoverCacheEntry(cover);
         }
         catch (Exception)
         {
-            // Cache failures briefly as tiny entries, avoiding repeated attempts every time
-            // a directory containing a damaged or password-protected book is revisited.
             return new CoverCacheEntry(null);
         }
     });
+
+    private static bool TryLoadDiskCover(string diskPath, out BitmapSource? bitmap)
+    {
+        bitmap = null;
+        try
+        {
+            if (!File.Exists(diskPath)) return false;
+            using var stream = new FileStream(
+                diskPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read,
+                bufferSize: 16 * 1024,
+                FileOptions.SequentialScan);
+            var image = new BitmapImage();
+            image.BeginInit();
+            image.CacheOption = BitmapCacheOption.OnLoad;
+            image.CreateOptions = BitmapCreateOptions.PreservePixelFormat;
+            image.StreamSource = stream;
+            image.EndInit();
+            image.Freeze();
+            bitmap = image;
+            return true;
+        }
+        catch (Exception)
+        {
+            try { if (File.Exists(diskPath)) File.Delete(diskPath); } catch (IOException) { }
+            return false;
+        }
+    }
+
+    private void SaveDiskCoverBestEffort(string fileName, string diskPath, BitmapSource cover)
+    {
+        try
+        {
+            Directory.CreateDirectory(_diskCoverDirectory);
+            var encoder = new JpegBitmapEncoder { QualityLevel = 82 };
+            encoder.Frames.Add(BitmapFrame.Create(cover));
+            using var ms = new MemoryStream(16 * 1024);
+            encoder.Save(ms);
+            var bytes = ms.TryGetBuffer(out var seg) && seg.Offset == 0
+                ? seg.AsSpan()
+                : ms.ToArray().AsSpan();
+
+            var temp = diskPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                using (var fs = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    fs.Write(bytes);
+                }
+
+                File.Move(temp, diskPath, overwrite: true);
+                RecordDiskCoverAndTrimIfNeeded(fileName, bytes.Length, DateTime.UtcNow.Ticks);
+            }
+            finally
+            {
+                if (File.Exists(temp))
+                {
+                    try { File.Delete(temp); } catch (IOException) { }
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // Persistent cover cache is purely opportunistic.
+        }
+    }
+
+    private void RecordDiskCoverAndTrimIfNeeded(string fileName, long length, long nowTicks)
+    {
+        List<string>? toDelete = null;
+        lock (_diskIndexGate)
+        {
+            if (!_diskIndexInitialized)
+            {
+                _diskIndexInitialized = true;
+                _diskTrackedBytes = 0;
+                try
+                {
+                    foreach (var info in new DirectoryInfo(_diskCoverDirectory).EnumerateFiles("*.jpg", SearchOption.TopDirectoryOnly))
+                    {
+                        _diskIndex[info.Name] = (info.Length, info.LastWriteTimeUtc.Ticks);
+                        _diskTrackedBytes += info.Length;
+                    }
+                }
+                catch (IOException) { }
+            }
+
+            if (_diskIndex.TryGetValue(fileName, out var existing))
+            {
+                _diskTrackedBytes -= existing.Length;
+            }
+
+            _diskIndex[fileName] = (length, nowTicks);
+            _diskTrackedBytes += length;
+
+            if (_diskTrackedBytes <= DiskCoverBudgetBytes) return;
+
+            toDelete = new List<string>();
+            foreach (var (name, entry) in _diskIndex.OrderBy(p => p.Value.LastWriteTicks).ToArray())
+            {
+                if (_diskTrackedBytes <= DiskCoverBudgetBytes) break;
+                _diskIndex.Remove(name);
+                _diskTrackedBytes -= entry.Length;
+                toDelete.Add(name);
+            }
+        }
+
+        foreach (var name in toDelete)
+        {
+            try { File.Delete(Path.Combine(_diskCoverDirectory, name)); } catch (IOException) { }
+        }
+    }
+
+    private static string GetDiskCoverFileName(CoverCacheKey key)
+    {
+        var payload = $"{key.Path.ToUpperInvariant()}\n{key.Length}\n{key.LastWriteTimeUtc.Ticks}\nv1";
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload))) + ".jpg";
+    }
 
     private static string[] FindFirstBooks(string root, int limit, CancellationToken cancellationToken)
     {
@@ -180,36 +418,58 @@ public sealed class LibraryService
             try { fullFolder = Path.GetFullPath(folder); }
             catch (Exception) { continue; }
             if (!visited.Add(fullFolder)) continue;
-            if (ImageComicDocument.DirectoryContainsImages(folder))
+
+            var hasImages = false;
+            var bookFiles = new List<string>();
+            var subDirs = new List<string>();
+            try
+            {
+                foreach (var entry in new DirectoryInfo(folder).EnumerateFileSystemInfos("*", SearchOption.TopDirectoryOnly))
+                {
+                    if ((entry.Attributes & FileAttributes.Directory) != 0)
+                    {
+                        subDirs.Add(entry.FullName);
+                    }
+                    else if (!hasImages && ComicFileTypes.IsImage(entry.Name))
+                    {
+                        hasImages = true;
+                        break;
+                    }
+                    else if (ComicFileTypes.IsPdf(entry.Name) || ComicFileTypes.IsArchive(entry.Name))
+                    {
+                        bookFiles.Add(entry.FullName);
+                    }
+                }
+            }
+            catch (IOException) { continue; }
+            catch (UnauthorizedAccessException) { continue; }
+
+            if (hasImages)
             {
                 results.Add(folder);
                 continue;
             }
-            results.AddRange(SafeEnumerateFiles(folder)
-                .Where(path => ComicFileTypes.IsPdf(path) || ComicFileTypes.IsArchive(path))
-                .OrderBy(path => path, NaturalStringComparer.Instance)
-                .Take(limit - results.Count));
-            foreach (var child in SafeEnumerateDirectories(folder)
-                         .OrderBy(path => path, NaturalStringComparer.Instance))
+
+            if (bookFiles.Count > 0)
             {
-                pending.Enqueue(child);
+                bookFiles.Sort(NaturalStringComparer.Instance);
+                for (var i = 0; i < bookFiles.Count && results.Count < limit; i++)
+                {
+                    results.Add(bookFiles[i]);
+                }
+            }
+
+            if (results.Count < limit && subDirs.Count > 0)
+            {
+                subDirs.Sort(NaturalStringComparer.Instance);
+                foreach (var child in subDirs)
+                {
+                    pending.Enqueue(child);
+                }
             }
         }
+
         return results.ToArray();
-    }
-
-    private static IEnumerable<string> SafeEnumerateDirectories(string path)
-    {
-        try { return Directory.EnumerateDirectories(path).ToArray(); }
-        catch (IOException) { return []; }
-        catch (UnauthorizedAccessException) { return []; }
-    }
-
-    private static IEnumerable<string> SafeEnumerateFiles(string path)
-    {
-        try { return Directory.EnumerateFiles(path, "*", SearchOption.TopDirectoryOnly).ToArray(); }
-        catch (IOException) { return []; }
-        catch (UnauthorizedAccessException) { return []; }
     }
 
     private static CoverCacheKey GetCoverCacheKey(string path)
@@ -221,11 +481,26 @@ public sealed class LibraryService
             return new CoverCacheKey(fullPath, file.Length, file.LastWriteTimeUtc);
         }
 
-        var images = SafeEnumerateFiles(fullPath).Where(ComicFileTypes.IsImage).ToArray();
-        var length = images.Sum(image => new FileInfo(image).Length);
-        var lastWrite = images.Select(File.GetLastWriteTimeUtc)
-            .DefaultIfEmpty(Directory.GetLastWriteTimeUtc(fullPath)).Max();
-        return new CoverCacheKey(fullPath, length, lastWrite);
+        // Key image folders by their first natural-order cover image using a single OS enumeration
+        // pass instead of invoking FileInfo + GetLastWriteTimeUtc 2*N times for every page.
+        FileInfo? coverImage = null;
+        try
+        {
+            foreach (var info in new DirectoryInfo(fullPath).EnumerateFiles("*", SearchOption.TopDirectoryOnly))
+            {
+                if (!ComicFileTypes.IsImage(info.Name)) continue;
+                if (coverImage is null || NaturalStringComparer.Instance.Compare(info.Name, coverImage.Name) < 0)
+                {
+                    coverImage = info;
+                }
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+
+        return coverImage is not null
+            ? new CoverCacheKey(coverImage.FullName, coverImage.Length, coverImage.LastWriteTimeUtc)
+            : new CoverCacheKey(fullPath, 0, Directory.GetLastWriteTimeUtc(fullPath));
     }
 
     private readonly record struct CoverCacheKey(string Path, long Length, DateTime LastWriteTimeUtc);

@@ -20,6 +20,7 @@ public sealed class OnlineShelfStore
     private readonly SemaphoreSlim _writer = new(1);
     private readonly object _gate = new();
     private List<OnlineShelfEntry> _entries = [];
+    private Dictionary<(string SourceId, string ComicId), OnlineShelfEntry> _entryMap = new();
     private bool _readOnly;
     public string? LoadWarning { get; private set; }
 
@@ -28,12 +29,13 @@ public sealed class OnlineShelfStore
         _path = Path.GetFullPath(path);
         _coverDirectory = Path.Combine(Path.GetDirectoryName(_path)!, "shelf-covers");
         if (!File.Exists(_path)) return;
-        try { _entries = ReadFile(_path); }
+        try { _entries = ReadFile(_path); RebuildMapLocked(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
             try
             {
                 _entries = ReadFile(_path + ".bak");
+                RebuildMapLocked();
                 LoadWarning = "书架文件无法读取，已从上一次备份恢复。";
             }
             catch (Exception backupError) when (backupError is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
@@ -75,7 +77,7 @@ public sealed class OnlineShelfStore
 
     public OnlineShelfEntry? Find(string sourceId, string comicId)
     {
-        lock (_gate) return _entries.Find(e => e.SourceId == sourceId && e.Comic.Id == comicId);
+        lock (_gate) return _entryMap.GetValueOrDefault((sourceId, comicId));
     }
 
     public Task AddAsync(string sourceId, string sourceName, string website, OnlineComic comic,
@@ -149,9 +151,23 @@ public sealed class OnlineShelfStore
                 }
                 finally { if (File.Exists(temporary)) File.Delete(temporary); }
             }).ConfigureAwait(false);
-            lock (_gate) _entries = next;
+            lock (_gate)
+            {
+                _entries = next;
+                RebuildMapLocked();
+            }
         }
         finally { _writer.Release(); }
+    }
+
+    private void RebuildMapLocked()
+    {
+        var map = new Dictionary<(string SourceId, string ComicId), OnlineShelfEntry>(_entries.Count);
+        foreach (var entry in _entries)
+        {
+            map[(entry.SourceId, entry.Comic.Id)] = entry;
+        }
+        _entryMap = map;
     }
 
     private static List<OnlineShelfEntry> ReadFile(string path)

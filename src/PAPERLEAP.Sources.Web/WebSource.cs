@@ -7,7 +7,7 @@ using PAPERLEAP.Online;
 
 namespace PAPERLEAP.Sources.Web;
 
-public abstract class WebSource : IConfigurableComicSource
+public abstract partial class WebSource : IConfigurableComicSource
 {
     protected const string UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36";
     private readonly HttpClient _client;
@@ -87,13 +87,19 @@ public abstract class WebSource : IConfigurableComicSource
         catch (JsonException e) { throw new InvalidDataException($"{Name}：原站接口格式已变化或要求验证。", e); }
     }
 
+    [GeneratedRegex(@"\s+")]
+    private static partial Regex WhitespaceRegex();
+
+    [GeneratedRegex(@"url\(['""]?([^)'""]+)")]
+    private static partial Regex BackgroundUrlRegex();
+
     protected static IDocument Html(string html) => new HtmlParser().ParseDocument(html);
     protected static string Text(JsonElement value, string key) => value.ValueKind == JsonValueKind.Object && value.TryGetProperty(key, out var v) ? v.ToString() : "";
     protected static int Number(JsonElement value, string key, int fallback = 0) => int.TryParse(Text(value, key), out var n) ? n : fallback;
     protected static JsonElement Required(JsonElement value, string key) => value.TryGetProperty(key, out var v) ? v : throw new InvalidDataException($"漫画源缺少字段 {key}。");
     protected static string Escape(string value) => Uri.EscapeDataString(value);
     protected static string Attr(IElement? element, string name) => element?.GetAttribute(name)?.Trim() ?? "";
-    protected static string Clean(string? text) => Regex.Replace(text ?? "", @"\s+", " ").Trim();
+    protected static string Clean(string? text) => WhitespaceRegex().Replace(text ?? "", " ").Trim();
     protected static string Absolute(string root, string path) => string.IsNullOrWhiteSpace(path) ? "" : new Uri(new Uri(root), path).AbsoluteUri;
     protected static string Relative(string root, string path)
     {
@@ -108,7 +114,7 @@ public abstract class WebSource : IConfigurableComicSource
         var path = Attr(img, "data-src");
         if (path.Length == 0) path = Attr(img, "src");
         if (path.Length == 0)
-            path = Regex.Match(Attr(card.QuerySelector(".mh-cover"), "style"), "url\\(['\"]?([^)'\"]+)").Groups[1].Value;
+            path = BackgroundUrlRegex().Match(Attr(card.QuerySelector(".mh-cover"), "style")).Groups[1].Value;
         return Absolute(root, path);
     }
     protected static OnlinePage Page(string id, string url, Uri referer) =>

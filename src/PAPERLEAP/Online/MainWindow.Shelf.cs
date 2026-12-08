@@ -63,6 +63,7 @@ public partial class MainWindow
         OnlineShelfEmpty.Visibility = items.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         OnlineShelfCount.Text = $"{items.Length} 本";
         if (Shelf.LoadWarning is { } warning) ShelfMessage.Text = warning;
+        UpdateShelfMessageBanner();
         var covers = items.Select(async item =>
         {
             var cover = await OnlineShelfItem.LoadCoverAsync(Shelf.CoverPath(item.Entry.SourceId, item.Entry.Comic.Id));
@@ -111,6 +112,7 @@ public partial class MainWindow
         var token = _shelfOpenCancellation.Token;
         OnlineShelfItems.IsEnabled = RecentReadingItems.IsEnabled = false;
         ShelfMessage.Text = $"正在打开《{item.Title}》…";
+        UpdateShelfMessageBanner();
         try
         {
             EnsureOnlineServices();
@@ -132,9 +134,10 @@ public partial class MainWindow
             finally { _isSwitchingBook = false; }
             _returnToOnlineBrowser = false;
             ShelfMessage.Text = "";
+            UpdateShelfMessageBanner();
         }
-        catch (OperationCanceledException) { ShelfMessage.Text = "已取消打开。"; }
-        catch (Exception exception) { ShelfMessage.Text = OnlineImageCache.DescribeError(exception); }
+        catch (OperationCanceledException) { ShelfMessage.Text = "已取消打开。"; UpdateShelfMessageBanner(); }
+        catch (Exception exception) { ShelfMessage.Text = OnlineImageCache.DescribeError(exception); UpdateShelfMessageBanner(); }
         finally { _shelfNavigationBusy = false; OnlineShelfItems.IsEnabled = RecentReadingItems.IsEnabled = true; }
     }
 
@@ -152,7 +155,7 @@ public partial class MainWindow
             ShowOnlineBrowser(_onlineDetailBrowser);
         }
         catch (OperationCanceledException) { }
-        catch (Exception exception) { ShelfMessage.Text = OnlineImageCache.DescribeError(exception); }
+        catch (Exception exception) { ShelfMessage.Text = OnlineImageCache.DescribeError(exception); UpdateShelfMessageBanner(); }
     }
 
     private async void ShelfRemove_Click(object sender, RoutedEventArgs e)
@@ -165,9 +168,10 @@ public partial class MainWindow
             _lastRemovedShelfBook = item.Entry;
             ShelfMessage.Text = $"已移出《{item.Title}》，阅读进度仍保留。";
             ShelfUndoButton.Visibility = Visibility.Visible;
+            UpdateShelfMessageBanner();
             await RefreshShelfAsync();
         }
-        catch (Exception exception) { ShelfMessage.Text = exception.Message; }
+        catch (Exception exception) { ShelfMessage.Text = exception.Message; UpdateShelfMessageBanner(); }
     }
 
     private async void ShelfUndo_Click(object sender, RoutedEventArgs e)
@@ -179,8 +183,9 @@ public partial class MainWindow
             _lastRemovedShelfBook = null;
             ShelfUndoButton.Visibility = Visibility.Collapsed;
             ShelfMessage.Text = "已恢复到书架。";
+            UpdateShelfMessageBanner();
             await RefreshShelfAsync();
         }
-        catch (Exception exception) { ShelfMessage.Text = exception.Message; }
+        catch (Exception exception) { ShelfMessage.Text = exception.Message; UpdateShelfMessageBanner(); }
     }
 }

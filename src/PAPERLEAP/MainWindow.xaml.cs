@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -26,6 +27,7 @@ public partial class MainWindow : Window
     private readonly ReaderViewModel _viewModel = new();
     private readonly DispatcherTimer _layoutDebounce;
     private bool _updatingSlider;
+    private bool _suppressCollectionLayout;
     private bool _immediateLayoutPending;
     private int _animationVersion;
     private int _layoutRequestVersion;
@@ -42,6 +44,8 @@ public partial class MainWindow : Window
     private int _readerChromeAnimationVersion;
     private readonly LibraryService _libraryService = new();
     private readonly List<string> _libraryRoots = [];
+    private LibraryItemViewModel[] _currentLibraryItems = [];
+    private ScrollViewer? _activeLibraryScrollViewer;
     private CancellationTokenSource _libraryLoadCancellation = new();
     private string? _currentLibraryPath;
     private string[] _playbackQueue = [];
@@ -65,7 +69,10 @@ public partial class MainWindow : Window
         };
         DataContext = _viewModel;
         _viewModel.PropertyChanged += ViewModel_PropertyChanged;
-        _viewModel.VisiblePages.CollectionChanged += (_, _) => ScheduleLayout();
+        _viewModel.VisiblePages.CollectionChanged += (_, _) =>
+        {
+            if (!_suppressCollectionLayout) ScheduleLayout();
+        };
         _layoutDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(90) };
         _layoutDebounce.Tick += async (_, _) =>
         {
@@ -73,10 +80,13 @@ public partial class MainWindow : Window
             await ProcessLayoutRequestsAsync();
         };
         InitializeShelf();
-        _historySaveTimer.Tick += (_, _) => SaveLocalHistory();
+        InitializeInteractionHelpers();
+        _historySaveTimer.Tick += async (_, _) => await SaveLocalHistoryAsync();
 
         Loaded += async (_, _) =>
         {
+            LoadSavedPreferencesOnStartup();
+            StartGamepadPolling();
             _libraryRoots.AddRange(_libraryService.LoadRoots());
             var path = Environment.GetCommandLineArgs().Skip(1)
                 .FirstOrDefault(path => File.Exists(path) || Directory.Exists(path));
@@ -101,8 +111,7 @@ public partial class MainWindow : Window
         _shelfOpenCancellation?.Cancel();
         if (!ComicDocumentFactory.CanOpen(filePath))
         {
-            MessageBox.Show(this, "支持 PDF、常见图片、图片文件夹以及 ZIP/CBZ/7Z 漫画包。",
-                "不支持的格式", MessageBoxButton.OK, MessageBoxImage.Information);
+            ShowToast("支持 PDF、常见图片、图片文件夹及 ZIP/CBZ/7Z 漫画包", 2600);
             return;
         }
 
@@ -124,6 +133,7 @@ public partial class MainWindow : Window
             ShowReader();
             EmptyState.Visibility = Visibility.Collapsed;
             SyncSlider();
+            ResetReaderScrollForTurn();
             _initialPreviewPending = true;
             _layoutRequestVersion++;
             _layoutDebounce.Stop();
@@ -132,24 +142,54 @@ public partial class MainWindow : Window
         }
         catch (Exception exception)
         {
-            MessageBox.Show(this, exception.Message, "无法打开漫画", MessageBoxButton.OK, MessageBoxImage.Error);
+            ShowToast($"无法打开漫画：{exception.Message}", 3200);
         }
     }
 
     private void SetPlaybackQueue(string filePath, IReadOnlyList<string>? queue)
     {
-        var parent = Directory.Exists(filePath)
-            ? Directory.GetParent(Path.GetFullPath(filePath))?.FullName
-            : Path.GetDirectoryName(filePath);
-        _playbackQueue = (queue ?? (parent is null ? [filePath] : _libraryService.GetBooks(parent))).ToArray();
-        if (_playbackQueue.Length == 0) _playbackQueue = [filePath];
+        var fullPath = Path.GetFullPath(filePath);
+        if (queue is { Count: > 0 })
+        {
+            ApplyPlaybackQueue(fullPath, queue.ToArray());
+            return;
+        }
+
+        // Seed immediately without blocking the UI thread on directory scans, then fill siblings asynchronously.
+        _playbackQueue = [fullPath];
+        _playbackIndex = 0;
+        UpdateQueueNavigationButtons();
+        var parent = Directory.Exists(fullPath)
+            ? Directory.GetParent(fullPath)?.FullName
+            : Path.GetDirectoryName(fullPath);
+        if (parent is null) return;
+
+        _ = Task.Run(() => _libraryService.GetBooks(parent)).ContinueWith(task =>
+        {
+            if (task.IsCompletedSuccessfully && string.Equals(_localBookPath, fullPath, StringComparison.OrdinalIgnoreCase))
+            {
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (string.Equals(_localBookPath, fullPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        ApplyPlaybackQueue(fullPath, task.Result);
+                    }
+                });
+            }
+        }, TaskScheduler.Default);
+    }
+
+    private void ApplyPlaybackQueue(string fullPath, string[] books)
+    {
+        _playbackQueue = books.Length > 0 ? books : [fullPath];
         _playbackIndex = Array.FindIndex(_playbackQueue,
-            path => string.Equals(path, filePath, StringComparison.OrdinalIgnoreCase));
+            path => string.Equals(path, fullPath, StringComparison.OrdinalIgnoreCase));
         if (_playbackIndex < 0)
         {
-            _playbackQueue = [filePath];
+            _playbackQueue = [fullPath];
             _playbackIndex = 0;
         }
+        UpdateQueueNavigationButtons();
     }
 
     private void ShowReader()
@@ -167,11 +207,20 @@ public partial class MainWindow : Window
         RightToLeftOption.Visibility = Visibility.Visible;
         KeepCoverOption.Visibility = Visibility.Visible;
         ReaderToolbarRight.Visibility = Visibility.Visible;
+        UpdateNavigationChrome();
+        UpdateQueueNavigationButtons();
+        HideEdgeHoverCues();
+        RestoreReaderFocus();
     }
 
     private void ShowLibraryChrome()
     {
         HideOnlineBrowser();
+        CloseReaderDrawer();
+        CloseJumpPageOverlay();
+        CloseShortcutsOverlay();
+        HideEdgeHoverCues();
+        StopPanInertia();
         if (_isFullScreen) ToggleFullScreen();
         FinishSlideAnimation();
         ToolbarRow.Height = new GridLength(52);
@@ -185,6 +234,7 @@ public partial class MainWindow : Window
         RightToLeftOption.Visibility = Visibility.Collapsed;
         KeepCoverOption.Visibility = Visibility.Collapsed;
         ReaderToolbarRight.Visibility = Visibility.Collapsed;
+        UpdateNavigationChrome();
     }
 
     private async Task ShowLibraryRootAsync()
@@ -194,6 +244,8 @@ public partial class MainWindow : Window
         ShowLibraryChrome();
         LibraryTitle.Text = "书库";
         LibraryPath.Text = "支持 PDF、图片文件夹与 ZIP/CBZ/7Z 漫画包";
+        UpdateBreadcrumbs(null);
+        ResetFolderToolbarForRoot();
         LibraryBackButton.Visibility = Visibility.Collapsed;
         RemoveLibraryButton.Visibility = Visibility.Collapsed;
         await RefreshShelfAsync();
@@ -217,6 +269,7 @@ public partial class MainWindow : Window
         ShowLibraryChrome();
         LibraryTitle.Text = new DirectoryInfo(folderPath).Name;
         LibraryPath.Text = folderPath;
+        UpdateBreadcrumbs(folderPath);
         LibraryBackButton.Visibility = Visibility.Visible;
         RemoveLibraryButton.Visibility = _libraryRoots.Any(root =>
             string.Equals(Path.GetFullPath(root), _currentLibraryPath, StringComparison.OrdinalIgnoreCase))
@@ -237,15 +290,48 @@ public partial class MainWindow : Window
         _libraryLoadCancellation = new CancellationTokenSource();
         var cancellationToken = _libraryLoadCancellation.Token;
         StopLibraryScrollAnimation();
-        LibraryScrollViewer.ScrollToTop();
-        var lastBook = _currentLibraryPath is null ? null :
-            _readingHistory.LatestBook(items.Where(item => item.IsBook).Select(item => item.FullPath));
+        _currentLibraryItems = items;
+
+        var useVirtualizedFolderView = _currentLibraryPath is not null && items.Length > 0;
+        LibraryItemViewModel? resumeItem = null;
+        DateTimeOffset latestReadAt = DateTimeOffset.MinValue;
         foreach (var item in items)
         {
-            item.Progress = item.IsBook ? _readingHistory.Find(item.FullPath) : null;
-            item.IsLastRead = item.IsBook && string.Equals(item.FullPath, lastBook, StringComparison.OrdinalIgnoreCase);
+            var progress = item.IsBook ? _readingHistory.Find(item.FullPath) : null;
+            item.Progress = progress;
+            item.IsLastRead = false;
+            if (_currentLibraryPath is not null && progress is not null && progress.UpdatedAt > latestReadAt)
+            {
+                latestReadAt = progress.UpdatedAt;
+                resumeItem = item;
+            }
         }
-        LibraryItems.ItemsSource = items;
+
+        if (resumeItem is not null)
+        {
+            resumeItem.IsLastRead = true;
+        }
+
+        if (useVirtualizedFolderView)
+        {
+            ConfigureFolderToolbar(items, resumeItem);
+            LibraryItems.ItemsSource = null;
+            LibraryScrollViewer.Visibility = Visibility.Collapsed;
+            FolderLibraryList.Visibility = Visibility.Visible;
+            FolderLibraryList.ItemsSource = items;
+            _activeLibraryScrollViewer = FindChildScrollViewer(FolderLibraryList) ?? LibraryScrollViewer;
+        }
+        else
+        {
+            ResetFolderToolbarForRoot();
+            FolderLibraryList.ItemsSource = null;
+            FolderLibraryList.Visibility = Visibility.Collapsed;
+            LibraryScrollViewer.Visibility = Visibility.Visible;
+            LibraryItems.ItemsSource = items;
+            _activeLibraryScrollViewer = LibraryScrollViewer;
+        }
+
+        GetActiveLibraryScrollViewer().ScrollToTop();
         LibraryEmptyTitle.Text = emptyTitle;
         LibraryEmptyDescription.Text = emptyDescription;
         LibraryEmptyState.Visibility = items.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -259,43 +345,72 @@ public partial class MainWindow : Window
         }.Where(part => part is not null));
         LibraryMetaBorder.Visibility = items.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
 
-        // The same ScrollViewer is reused while navigating between folders.
-        // Reset again after the new item layout is measured so the previous
-        // folder's vertical offset cannot carry over to this one.
         await Dispatcher.Yield(DispatcherPriority.Loaded);
         if (cancellationToken.IsCancellationRequested) return;
-        LibraryScrollViewer.ScrollToTop();
-        var resumeItem = items.FirstOrDefault(item => item.IsLastRead);
-        if (resumeItem is not null && LibraryItems.ItemContainerGenerator.ContainerFromItem(resumeItem) is FrameworkElement container)
-            container.BringIntoView();
+        _activeLibraryScrollViewer = useVirtualizedFolderView
+            ? FindChildScrollViewer(FolderLibraryList) ?? LibraryScrollViewer
+            : LibraryScrollViewer;
+        GetActiveLibraryScrollViewer().ScrollToTop();
+        if (resumeItem is not null)
+        {
+            if (useVirtualizedFolderView)
+            {
+                FolderLibraryList.ScrollIntoView(resumeItem);
+            }
+            else if (LibraryItems.ItemContainerGenerator.ContainerFromItem(resumeItem) is FrameworkElement container)
+            {
+                container.BringIntoView();
+            }
+        }
 
         try
         {
-            const int coverBatchSize = 12;
-            for (var batchStart = 0; batchStart < items.Length; batchStart += coverBatchSize)
-            {
-                var batchEnd = Math.Min(batchStart + coverBatchSize, items.Length);
-                var nextItem = batchStart - 1;
-                var workerCount = Math.Min(2, batchEnd - batchStart);
-                var workers = Enumerable.Range(0, workerCount).Select(async _ =>
-                {
-                    while (true)
-                    {
-                        var index = Interlocked.Increment(ref nextItem);
-                        if (index >= batchEnd) return;
-                        await _libraryService.PopulateCoversAsync(items[index], cancellationToken);
-                    }
-                });
-                await Task.WhenAll(workers);
+            var workerCount = Math.Min(Math.Clamp(Environment.ProcessorCount / 2, 4, 8), items.Length);
+            if (workerCount == 0) return;
 
-                // Let scrolling, hover animation and navigation win over the next batch.
-                if (batchEnd < items.Length)
+            var resumeIndex = resumeItem is null ? 0 : Math.Max(0, Array.IndexOf(items, resumeItem));
+            var orderedIndices = new int[items.Length];
+            var write = 0;
+            for (var i = resumeIndex; i < items.Length; i++) orderedIndices[write++] = i;
+            for (var i = resumeIndex - 1; i >= 0; i--) orderedIndices[write++] = i;
+
+            var cursor = -1;
+            var workers = Enumerable.Range(0, workerCount).Select(async _ =>
+            {
+                while (true)
                 {
-                    await Task.Delay(40, cancellationToken);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var slot = Interlocked.Increment(ref cursor);
+                    if (slot >= orderedIndices.Length) return;
+                    await _libraryService.PopulateCoversAsync(items[orderedIndices[slot]], cancellationToken);
                 }
-            }
+            });
+            await Task.WhenAll(workers);
         }
         catch (OperationCanceledException) { }
+    }
+
+    private ScrollViewer GetActiveLibraryScrollViewer()
+    {
+        if (FolderLibraryList.Visibility == Visibility.Visible)
+        {
+            _activeLibraryScrollViewer ??= FindChildScrollViewer(FolderLibraryList);
+            if (_activeLibraryScrollViewer is not null) return _activeLibraryScrollViewer;
+        }
+
+        return LibraryScrollViewer;
+    }
+
+    private static ScrollViewer? FindChildScrollViewer(DependencyObject root)
+    {
+        if (root is ScrollViewer scroll) return scroll;
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var found = FindChildScrollViewer(VisualTreeHelper.GetChild(root, i));
+            if (found is not null) return found;
+        }
+
+        return null;
     }
 
     private async Task AddLibraryAsync(string folderPath)
@@ -306,6 +421,7 @@ public partial class MainWindow : Window
             _libraryRoots.Add(fullPath);
             _libraryService.SaveRoots(_libraryRoots);
         }
+        ShowToast($"已添加书库“{new DirectoryInfo(fullPath).Name}”", 1500);
         await ShowFolderAsync(fullPath);
     }
 
@@ -393,9 +509,15 @@ public partial class MainWindow : Window
                 var passVersion = _layoutRequestVersion;
                 var isInitialPreview = _initialPreviewPending;
                 _initialPreviewPending = false;
-                // First paint uses a small bitmap, followed by a full-DPI upgrade.
-                await ApplyLayoutAndRenderAsync(isInitialPreview ? 768 : null);
-                if (!isInitialPreview && passVersion == _layoutRequestVersion) return;
+                var previewCap = isInitialPreview && ShouldUseInitialPreview() ? 768 : (int?)null;
+                await ApplyLayoutAndRenderAsync(previewCap);
+                if (previewCap is null && passVersion == _layoutRequestVersion) return;
+                if (previewCap is not null)
+                {
+                    // Paint the preview frame immediately, then upgrade to full DPI without waiting 90ms.
+                    await Dispatcher.Yield(DispatcherPriority.Render);
+                    continue;
+                }
                 if (!_immediateLayoutPending)
                 {
                     QueueLayoutPass();
@@ -412,6 +534,15 @@ public partial class MainWindow : Window
         }
     }
 
+    private bool ShouldUseInitialPreview()
+    {
+        if (!_viewModel.HasDocument || _viewModel.VisiblePages.Count == 0) return false;
+        var settings = GetLayoutSettings();
+        var sizes = _viewModel.VisiblePages.Select(page => page.PageSize).ToArray();
+        var layout = settings.Calculate(sizes);
+        return layout.Any(size => size.PixelWidth > 896);
+    }
+
     private async void Navigate(bool next)
     {
         if (!_viewModel.HasDocument || _isSwitchingBook ||
@@ -421,30 +552,59 @@ public partial class MainWindow : Window
         }
 
         FinishSlideAnimation();
+        StopPanInertia();
         var previousPage = _viewModel.CurrentPage;
         var outgoingPages = _viewModel.VisiblePages.ToArray();
 
-        if (next)
+        _suppressCollectionLayout = true;
+        try
         {
-            _viewModel.GoNext();
+            if (next)
+            {
+                _viewModel.GoNext();
+            }
+            else
+            {
+                _viewModel.GoPrevious();
+            }
         }
-        else
+        finally
         {
-            _viewModel.GoPrevious();
+            _suppressCollectionLayout = false;
         }
 
         if (_viewModel.CurrentPage == previousPage)
         {
             FinishSlideAnimation();
+            if (!CanSwitchQueue(next ? 1 : -1))
+            {
+                if (IsLoaded)
+                {
+                    ShowToast(next ? "已到达最后一页" : "已经是第一页", 1200);
+                }
+                return;
+            }
             await SwitchBookAsync(next ? 1 : -1);
             return;
         }
 
         SyncSlider();
-        // Navigation acknowledges the key immediately, even if the new image is
-        // still downloading. Only resize/zoom uses the 90ms layout debounce.
-        ApplyPageGeometry(GetLayoutSettings());
+        var settings = GetLayoutSettings();
+        var renderWidths = ApplyPageGeometry(settings);
+        ReaderScrollViewer.ScrollToVerticalOffset(0);
+        if (ReaderScrollViewer.ScrollableWidth > 0)
+        {
+            ReaderScrollViewer.ScrollToHorizontalOffset(_viewModel.RightToLeft ? ReaderScrollViewer.ScrollableWidth : 0);
+        }
+        // Bind cached bitmaps synchronously before the slide animation starts (zero loading flash).
+        var allCached = _viewModel.TryApplyCachedVisible(renderWidths, settings);
         StartSlideAnimation(next, outgoingPages);
+        if (allCached)
+        {
+            _layoutDebounce.Stop();
+            return;
+        }
+
         _layoutRequestVersion++;
         _immediateLayoutPending = true;
         _layoutDebounce.Stop();
@@ -469,6 +629,10 @@ public partial class MainWindow : Window
                 nextPath,
                 _playbackQueue,
                 offset < 0 ? int.MaxValue : 0);
+            var bookName = Directory.Exists(nextPath)
+                ? new DirectoryInfo(nextPath).Name
+                : Path.GetFileNameWithoutExtension(nextPath);
+            ShowToast($"已切换至{(offset > 0 ? "下一卷" : "上一卷")}：{bookName}（{nextIndex + 1}/{_playbackQueue.Length}）", 2000);
         }
         finally
         {
@@ -536,12 +700,6 @@ public partial class MainWindow : Window
         OutgoingPages.ItemsSource = null;
     }
 
-    private void ChangeZoom(double multiplier)
-    {
-        _viewModel.Zoom *= multiplier;
-        ScheduleLayout();
-    }
-
     private void SyncSlider()
     {
         _updatingSlider = true;
@@ -557,6 +715,10 @@ public partial class MainWindow : Window
         {
             SyncSlider();
             if (e.PropertyName == nameof(ReaderViewModel.CurrentPage)) RecordLocalProgress();
+        }
+        else if (e.PropertyName == nameof(ReaderViewModel.HasDocument))
+        {
+            UpdateNavigationChrome();
         }
     }
 
@@ -608,17 +770,19 @@ public partial class MainWindow : Window
 
     private async void LibraryItem_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not System.Windows.Controls.Button { DataContext: LibraryItemViewModel item }) return;
+        if (sender is not Button { DataContext: LibraryItemViewModel item }) return;
         if (item.IsFolder)
         {
             await ShowFolderAsync(item.FullPath);
             return;
         }
 
-        var parent = Directory.Exists(item.FullPath)
-            ? Directory.GetParent(Path.GetFullPath(item.FullPath))?.FullName
-            : Path.GetDirectoryName(item.FullPath);
-        var queue = parent is null ? null : _libraryService.GetBooks(parent);
+        // Reuse the already-loaded folder items as the playback queue (zero UI-thread disk I/O).
+        var source = _allFolderItems.Length > 0 ? _allFolderItems : _currentLibraryItems;
+        IReadOnlyList<string>? queue = source.Length > 0
+            ? source.Where(entry => entry.IsBook).Select(entry => entry.FullPath).ToArray()
+            : null;
+
         await OpenFileAsync(item.FullPath, queue);
     }
 
@@ -629,7 +793,6 @@ public partial class MainWindow : Window
     {
         if (_currentLibraryPath is null)
         {
-            await ShowLibraryRootAsync();
             return;
         }
 
@@ -652,16 +815,7 @@ public partial class MainWindow : Window
     private async void RemoveLibraryButton_Click(object sender, RoutedEventArgs e)
     {
         if (_currentLibraryPath is null) return;
-        var root = _libraryRoots.FirstOrDefault(path => string.Equals(
-            Path.GetFullPath(path), _currentLibraryPath, StringComparison.OrdinalIgnoreCase));
-        if (root is null) return;
-        var answer = MessageBox.Show(this,
-            $"从书库列表移除“{new DirectoryInfo(root).Name}”？\n不会删除磁盘上的任何文件。",
-            "移除书库", MessageBoxButton.YesNo, MessageBoxImage.Question);
-        if (answer != MessageBoxResult.Yes) return;
-        _libraryRoots.RemoveAll(path => string.Equals(path, root, StringComparison.OrdinalIgnoreCase));
-        _libraryService.SaveRoots(_libraryRoots);
-        await ShowLibraryRootAsync();
+        await RemoveLibraryRootAsync(_currentLibraryPath);
     }
 
     private static bool IsInsideOrEqual(string path, string root)
@@ -675,23 +829,42 @@ public partial class MainWindow : Window
     {
         _viewModel.ReaderMode = ReaderMode.SinglePage;
         ScheduleLayout();
+        CaptureAndSchedulePreferencesSave();
+        if (IsLoaded) ShowToast("单页阅读", 1100);
+        RestoreReaderFocus();
     }
 
     private void DoublePageButton_Click(object sender, RoutedEventArgs e)
     {
         _viewModel.ReaderMode = ReaderMode.DoublePage;
         ScheduleLayout();
+        CaptureAndSchedulePreferencesSave();
+        if (IsLoaded) ShowToast("双页阅读", 1100);
+        RestoreReaderFocus();
     }
 
     private void LayoutOption_Click(object sender, RoutedEventArgs e)
     {
         FinishSlideAnimation();
         ScheduleLayout();
+        CaptureAndSchedulePreferencesSave();
+        if (IsLoaded)
+        {
+            if (ReferenceEquals(sender, RightToLeftOption))
+            {
+                ShowToast(_viewModel.RightToLeft ? "日漫模式（从右到左）" : "普通模式（从左到右）", 1200);
+            }
+            else if (ReferenceEquals(sender, KeepCoverOption))
+            {
+                ShowToast(_viewModel.KeepCoverSingle ? "封面单独显示：开启" : "封面单独显示：关闭", 1200);
+            }
+        }
+        RestoreReaderFocus();
     }
 
-    private void FitModeCombo_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    private void FitModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!IsLoaded)
+        if (!IsLoaded || _applyingPreferences)
         {
             return;
         }
@@ -703,12 +876,23 @@ public partial class MainWindow : Window
             _ => FitMode.FitPage
         };
         _viewModel.Zoom = 1;
+        ResetReaderScrollForTurn();
         ScheduleLayout();
+        CaptureAndSchedulePreferencesSave();
+        RestoreReaderFocus();
     }
 
-    private void ZoomOutButton_Click(object sender, RoutedEventArgs e) => ChangeZoom(1 / 1.15);
+    private void ZoomOutButton_Click(object sender, RoutedEventArgs e)
+    {
+        ChangeZoom(1 / 1.15);
+        RestoreReaderFocus();
+    }
 
-    private void ZoomInButton_Click(object sender, RoutedEventArgs e) => ChangeZoom(1.15);
+    private void ZoomInButton_Click(object sender, RoutedEventArgs e)
+    {
+        ChangeZoom(1.15);
+        RestoreReaderFocus();
+    }
 
     private void MinimizeButton_Click(object sender, RoutedEventArgs e) =>
         WindowState = WindowState.Minimized;
@@ -731,6 +915,8 @@ public partial class MainWindow : Window
             StatusBar.Visibility = Visibility.Visible;
             StatusRow.Height = new GridLength(42);
         }
+
+        CaptureAndSchedulePreferencesSave();
     }
 
     private IntPtr WindowMessageHook(
@@ -817,7 +1003,11 @@ public partial class MainWindow : Window
 
     private void CloseButton_Click(object sender, RoutedEventArgs e) => Close();
 
-    private void FullScreenButton_Click(object sender, RoutedEventArgs e) => ToggleFullScreen();
+    private void FullScreenButton_Click(object sender, RoutedEventArgs e)
+    {
+        ToggleFullScreen();
+        RestoreReaderFocus();
+    }
 
     private void ToggleFullScreen()
     {
@@ -844,12 +1034,22 @@ public partial class MainWindow : Window
             Grid.SetRowSpan(TopToolbar, 3);
             TitleBar.Visibility = Visibility.Collapsed;
             TitleBarRow.Height = new GridLength(0);
+            FullscreenLeftGroup.Visibility = Visibility.Visible;
             FullScreenButton.ToolTip = "退出全屏（F11 / Esc）";
+            if (TryFindResource("IconExitFullscreen") is Geometry exitIcon) FullScreenButtonIcon.Data = exitIcon;
             WindowState = WindowState.Maximized;
             SetReaderChromeVisible(false, immediate: true);
+            _cursorHideTimer.Start();
+            if (IsLoaded)
+            {
+                ShowToast("已进入全屏 · 点击中央或移至边缘唤出工具栏 · Esc / F11 退出", 2200);
+            }
             return;
         }
 
+        _cursorHideTimer.Stop();
+        ReaderSurface.Cursor = null;
+        SliderHoverPreview.Visibility = Visibility.Collapsed;
         SetReaderChromeVisible(false, immediate: true);
         Grid.SetRowSpan(TopToolbar, 1);
         TopToolbar.Visibility = Visibility.Visible;
@@ -858,7 +1058,9 @@ public partial class MainWindow : Window
         TopToolbarTransform.Y = 0;
         TitleBar.Visibility = Visibility.Visible;
         TitleBarRow.Height = new GridLength(52);
+        FullscreenLeftGroup.Visibility = Visibility.Collapsed;
         FullScreenButton.ToolTip = "进入全屏（F11）";
+        if (TryFindResource("IconFullscreen") is Geometry enterIcon) FullScreenButtonIcon.Data = enterIcon;
         WindowState = WindowState.Normal;
         WindowStyle = _windowStyleBeforeFullScreen;
         ResizeMode = _resizeModeBeforeFullScreen;
@@ -872,29 +1074,20 @@ public partial class MainWindow : Window
         WindowState = _windowStateBeforeFullScreen;
     }
 
-    private void ReaderSurface_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
-    {
-        if (!_viewModel.HasDocument || FullscreenProgressPanel.IsMouseOver ||
-            IsReaderControl(e.OriginalSource as DependencyObject))
-        {
-            return;
-        }
-
-        var position = e.GetPosition(ReaderScrollViewer);
-        if (position.X < 0 || position.Y < 0 ||
-            position.X >= ReaderScrollViewer.ViewportWidth ||
-            position.Y >= ReaderScrollViewer.ViewportHeight) return;
-
-        HandleReaderClick(position.X / ReaderScrollViewer.ViewportWidth);
-        e.Handled = true;
-    }
-
     private void HandleReaderClick(double horizontalPosition)
     {
-        if (_isFullScreen && horizontalPosition >= 0.35 && horizontalPosition <= 0.65)
-            SetReaderChromeVisible(!_isReaderChromeVisible);
+        if (_isFullScreen && _isReaderChromeVisible)
+        {
+            SetReaderChromeVisible(false);
+        }
+        else if (_isFullScreen && horizontalPosition >= 0.35 && horizontalPosition <= 0.65)
+        {
+            SetReaderChromeVisible(true);
+        }
         else
+        {
             NavigateSide(left: horizontalPosition < 0.5);
+        }
     }
 
     private void NavigateSide(bool left) => Navigate(next: left == _viewModel.RightToLeft);
@@ -904,19 +1097,45 @@ public partial class MainWindow : Window
         for (var current = source; current is not null;
              current = current is Visual ? VisualTreeHelper.GetParent(current) : LogicalTreeHelper.GetParent(current))
         {
-            if (current is System.Windows.Controls.Primitives.ButtonBase or
-                System.Windows.Controls.Primitives.RangeBase or System.Windows.Controls.Primitives.TextBoxBase or ComboBox)
+            if (current is ButtonBase or RangeBase or TextBoxBase or PasswordBox or ComboBox)
                 return true;
+        }
+        return false;
+    }
+
+    private static bool IsTextInputControl(DependencyObject? source)
+    {
+        for (var current = source; current is not null;
+             current = current is Visual ? VisualTreeHelper.GetParent(current) : LogicalTreeHelper.GetParent(current))
+        {
+            if (current is TextBoxBase or PasswordBox) return true;
+            if (current is ComboBox { IsDropDownOpen: true }) return true;
         }
         return false;
     }
 
     private void SetReaderChromeVisible(bool visible, bool immediate = false)
     {
-        // 浮条高度 56 + 底部边距 24，隐藏时整体沉到 80px 之下
-        const double hiddenOffset = 80;
+        // 浮条高度 58 + 底部边距 24，隐藏时整体沉到 84px 之下
+        const double hiddenOffset = 84;
         _isReaderChromeVisible = visible;
         var version = ++_readerChromeAnimationVersion;
+
+        if (visible)
+        {
+            _cursorHideTimer.Stop();
+            ReaderSurface.Cursor = null;
+            HideEdgeHoverCues();
+        }
+        else
+        {
+            SliderHoverPreview.Visibility = Visibility.Collapsed;
+            if (_isFullScreen)
+            {
+                _cursorHideTimer.Stop();
+                _cursorHideTimer.Start();
+            }
+        }
 
         ReaderChromeDim.BeginAnimation(OpacityProperty, null);
         FullscreenProgressPanel.BeginAnimation(OpacityProperty, null);
@@ -1021,58 +1240,177 @@ public partial class MainWindow : Window
         }
 
         _viewModel.GoToPage((int)Math.Round(e.NewValue) - 1);
+        ResetReaderScrollForTurn();
         ScheduleLayout();
     }
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        var modifiers = Keyboard.Modifiers;
+        var inTextInput = IsTextInputControl(e.OriginalSource as DependencyObject);
+
+        // 1. Overlays take top priority
+        if (ShortcutsOverlay.Visibility == Visibility.Visible)
+        {
+            if (key is Key.Escape or Key.F1 or Key.OemQuestion)
+            {
+                CloseShortcutsOverlay();
+                e.Handled = true;
+            }
+            return;
+        }
+
+        if (JumpPageOverlay.Visibility == Visibility.Visible)
+        {
+            if (key == Key.Escape)
+            {
+                CloseJumpPageOverlay();
+                e.Handled = true;
+            }
+            return;
+        }
+
+        if (ReaderDrawerOverlay.Visibility == Visibility.Visible)
+        {
+            if (key is Key.Escape or Key.B)
+            {
+                CloseReaderDrawer();
+                e.Handled = true;
+            }
+            return;
+        }
+
+        // 2. Global Alt+Left back navigation & F1 / ? shortcut sheet
+        if (modifiers == ModifierKeys.Alt && key == Key.Left)
+        {
+            NavigateBackGlobal();
+            e.Handled = true;
+            return;
+        }
+
+        if (!inTextInput && (key == Key.F1 || key == Key.OemQuestion))
+        {
+            ToggleShortcutsOverlay();
+            e.Handled = true;
+            return;
+        }
+
+        // 3. Global Ctrl+O open comic
+        if (modifiers == ModifierKeys.Control && key == Key.O)
+        {
+            OpenButton_Click(sender, e);
+            e.Handled = true;
+            return;
+        }
+
+        // 4. Embedded online library routing
         if (OnlineSurface.Visibility == Visibility.Visible)
         {
-            if (e.Key == Key.Escape && OnlineSurface.Content is OnlineLibraryView browser)
+            if (modifiers == ModifierKeys.Control && key == Key.F && OnlineSurface.Content is OnlineLibraryView searchBrowser)
+            {
+                searchBrowser.FocusSearchOrFilter();
+                e.Handled = true;
+                return;
+            }
+            if (key == Key.Escape && OnlineSurface.Content is OnlineLibraryView browser)
             {
                 browser.GoBack();
                 e.Handled = true;
             }
-            // Search typing and chapter navigation belong to the embedded library, never the hidden reader.
-            return;
-        }
-        if (LibrarySurface.Visibility == Visibility.Visible &&
-            e.Key is Key.Escape or Key.Back)
-        {
-            _ = NavigateLibraryBackAsync();
-            e.Handled = true;
             return;
         }
 
-        if (e.Key == Key.F11)
+        // 5. Local library routing
+        if (LibrarySurface.Visibility == Visibility.Visible)
+        {
+            if (modifiers == ModifierKeys.Control && key == Key.F && LibraryToolsBar.Visibility == Visibility.Visible)
+            {
+                LibraryFilterBox.Focus();
+                LibraryFilterBox.SelectAll();
+                e.Handled = true;
+                return;
+            }
+            if (!inTextInput && key is Key.Escape or Key.Back && _currentLibraryPath is not null)
+            {
+                _ = NavigateLibraryBackAsync();
+                e.Handled = true;
+            }
+            return;
+        }
+
+        // 6. Reader surface routing
+        if (key == Key.F11)
         {
             ToggleFullScreen();
             e.Handled = true;
             return;
         }
 
-        if (e.Key == Key.Escape && _isFullScreen)
+        if (key == Key.Escape)
         {
-            ToggleFullScreen();
-            e.Handled = true;
-            return;
+            if (_isFullScreen)
+            {
+                ToggleFullScreen();
+                e.Handled = true;
+                return;
+            }
+            if (!inTextInput && _viewModel.HasDocument)
+            {
+                LibraryButton_Click(sender, e);
+                e.Handled = true;
+                return;
+            }
         }
 
-        if (IsReaderControl(e.OriginalSource as DependencyObject)) return;
+        // Only yield to text inputs or open dropdowns — toolbar buttons must NEVER break reading keys.
+        if (inTextInput) return;
 
-        switch (e.Key)
+        switch (key)
         {
             case Key.F5 when _viewModel.HasDocument:
                 ScheduleLayout();
+                if (IsLoaded) ShowToast("正在刷新当前页…", 1000);
                 e.Handled = true;
                 break;
             case Key.Left:
+            case Key.A when modifiers == ModifierKeys.None:
+                NavigateSide(left: true);
+                e.Handled = true;
+                break;
             case Key.Right:
-                NavigateSide(left: e.Key == Key.Left);
+            case Key.D when modifiers == ModifierKeys.None:
+                NavigateSide(left: false);
+                e.Handled = true;
+                break;
+            case Key.Up:
+            case Key.W when modifiers == ModifierKeys.None:
+                if (ReaderScrollViewer.ScrollableHeight > 1 && ReaderScrollViewer.VerticalOffset > 2)
+                {
+                    ReaderScrollViewer.ScrollToVerticalOffset(Math.Max(0, ReaderScrollViewer.VerticalOffset - 160));
+                }
+                else
+                {
+                    Navigate(next: false);
+                }
+                e.Handled = true;
+                break;
+            case Key.Down:
+            case Key.S when modifiers == ModifierKeys.None:
+                if (ReaderScrollViewer.ScrollableHeight > 1 &&
+                    ReaderScrollViewer.VerticalOffset < ReaderScrollViewer.ScrollableHeight - 2)
+                {
+                    ReaderScrollViewer.ScrollToVerticalOffset(
+                        Math.Min(ReaderScrollViewer.ScrollableHeight, ReaderScrollViewer.VerticalOffset + 160));
+                }
+                else
+                {
+                    Navigate(next: true);
+                }
                 e.Handled = true;
                 break;
             case Key.Space:
-                Navigate(next: !Keyboard.Modifiers.HasFlag(ModifierKeys.Shift));
+                Navigate(next: !modifiers.HasFlag(ModifierKeys.Shift));
                 e.Handled = true;
                 break;
             case Key.PageDown:
@@ -1083,9 +1421,57 @@ public partial class MainWindow : Window
                 Navigate(next: false);
                 e.Handled = true;
                 break;
-            case Key.O when Keyboard.Modifiers.HasFlag(ModifierKeys.Control):
-                OpenButton_Click(sender, e);
+            case Key.Home when _viewModel.HasDocument:
+                JumpToZeroBasedPage(0);
                 e.Handled = true;
+                break;
+            case Key.End when _viewModel.HasDocument && _viewModel.PageCount > 0:
+                JumpToZeroBasedPage(_viewModel.PageCount - 1);
+                e.Handled = true;
+                break;
+            case Key.G when _viewModel.HasDocument && (modifiers == ModifierKeys.None || modifiers == ModifierKeys.Control):
+                OpenJumpPageOverlay();
+                e.Handled = true;
+                break;
+            case Key.B when _viewModel.HasDocument && modifiers == ModifierKeys.None:
+                ToggleReaderDrawer();
+                e.Handled = true;
+                break;
+            case Key.F when modifiers == ModifierKeys.None:
+                CycleFitMode();
+                e.Handled = true;
+                break;
+            case Key.M when modifiers == ModifierKeys.None:
+                ToggleReaderModeWithFeedback();
+                e.Handled = true;
+                break;
+            case Key.R when modifiers == ModifierKeys.None:
+                ToggleRightToLeftWithFeedback();
+                e.Handled = true;
+                break;
+            case Key.C when modifiers == ModifierKeys.None:
+                ToggleKeepCoverWithFeedback();
+                e.Handled = true;
+                break;
+            case Key.T when modifiers == ModifierKeys.None:
+                CycleReaderTheme();
+                e.Handled = true;
+                break;
+            case Key.OemOpenBrackets when _viewModel.HasDocument:
+                PrevQueueButton_Click(sender, e);
+                e.Handled = true;
+                break;
+            case Key.OemCloseBrackets when _viewModel.HasDocument:
+                NextQueueButton_Click(sender, e);
+                e.Handled = true;
+                break;
+            case Key.D0:
+            case Key.NumPad0:
+                if (modifiers is ModifierKeys.None or ModifierKeys.Control)
+                {
+                    ResetZoom();
+                    e.Handled = true;
+                }
                 break;
             case Key.Add:
             case Key.OemPlus:
@@ -1102,26 +1488,93 @@ public partial class MainWindow : Window
 
     private void Window_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
-        if (!Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+        if (!Keyboard.Modifiers.HasFlag(ModifierKeys.Control) ||
+            ReaderSurface.Visibility != Visibility.Visible)
         {
             return;
         }
 
-        ChangeZoom(e.Delta > 0 ? 1.12 : 1 / 1.12);
+        var anchor = e.GetPosition(ReaderScrollViewer);
+        ChangeZoom(e.Delta > 0 ? 1.12 : 1 / 1.12, anchor);
         e.Handled = true;
     }
 
     private void ReaderScrollViewer_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
         if (!_viewModel.HasDocument || ReaderSurface.Visibility != Visibility.Visible ||
-            Keyboard.Modifiers != ModifierKeys.None || e.Delta == 0 ||
-            IsReaderControl(e.OriginalSource as DependencyObject)) return;
+            e.Delta == 0 || IsAnyReaderOverlayOpen() ||
+            IsReaderControl(e.OriginalSource as DependencyObject))
+        {
+            return;
+        }
 
-        // Consume the wheel even during the cooldown so it cannot also scroll the page.
+        // Shift + wheel scrolls horizontally when zoomed in.
+        if (Keyboard.Modifiers == ModifierKeys.Shift)
+        {
+            if (ReaderScrollViewer.ScrollableWidth > 1)
+            {
+                StopPanInertia();
+                var target = Math.Clamp(ReaderScrollViewer.HorizontalOffset - e.Delta * 0.9,
+                    0, ReaderScrollViewer.ScrollableWidth);
+                ReaderScrollViewer.ScrollToHorizontalOffset(target);
+                e.Handled = true;
+            }
+            return;
+        }
+
+        if (Keyboard.Modifiers != ModifierKeys.None) return;
+
+        // Consume the wheel even during the cooldown so it cannot also scroll unexpectedly.
         e.Handled = true;
         if (_isSwitchingBook) return;
-        var direction = Math.Sign(e.Delta);
+
+        var direction = Math.Sign(e.Delta); // -1 = down/next, +1 = up/prev
         var now = Environment.TickCount64;
+
+        // When zoomed or in FitWidth with vertical overflow, scroll smoothly within the page
+        // first, then seamlessly turn pages when scrolling past the top/bottom edge.
+        if (ReaderScrollViewer.ScrollableHeight > 1)
+        {
+            StopPanInertia();
+            var atBottom = ReaderScrollViewer.VerticalOffset >= ReaderScrollViewer.ScrollableHeight - 2;
+            var atTop = ReaderScrollViewer.VerticalOffset <= 2;
+
+            if (direction < 0 && !atBottom)
+            {
+                _wheelEdgeDirection = 0;
+                ReaderScrollViewer.ScrollToVerticalOffset(
+                    Math.Min(ReaderScrollViewer.ScrollableHeight, ReaderScrollViewer.VerticalOffset - e.Delta * 0.95));
+                return;
+            }
+
+            if (direction > 0 && !atTop)
+            {
+                _wheelEdgeDirection = 0;
+                ReaderScrollViewer.ScrollToVerticalOffset(
+                    Math.Max(0, ReaderScrollViewer.VerticalOffset - e.Delta * 0.95));
+                return;
+            }
+
+            // Brief edge resistance prevents momentum scrolling from accidentally skipping a page.
+            if (_wheelEdgeDirection != direction)
+            {
+                _wheelEdgeDirection = direction;
+                _wheelEdgeHitAt = now;
+                return;
+            }
+
+            if (now - _wheelEdgeHitAt < 220)
+            {
+                return;
+            }
+
+            _wheelEdgeDirection = 0;
+            _lastWheelPageTurnAt = now;
+            _lastWheelPageTurnDirection = direction;
+            Navigate(next: direction < 0);
+            return;
+        }
+
         if (direction == _lastWheelPageTurnDirection && now - _lastWheelPageTurnAt < 190)
             return;
 
@@ -1132,19 +1585,20 @@ public partial class MainWindow : Window
 
     private void LibraryScrollViewer_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
+        var scroller = GetActiveLibraryScrollViewer();
         if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control) ||
-            LibraryScrollViewer.ScrollableHeight <= 0)
+            scroller.ScrollableHeight <= 0)
         {
             return;
         }
 
         const double speedMultiplier = 1.8;
-        var current = LibraryScrollViewer.VerticalOffset;
+        var current = scroller.VerticalOffset;
         var baseTarget = _isLibraryScrollAnimating ? _libraryScrollTarget : current;
         var target = Math.Clamp(
             baseTarget - e.Delta * speedMultiplier,
             0,
-            LibraryScrollViewer.ScrollableHeight);
+            scroller.ScrollableHeight);
         if (Math.Abs(target - current) < 0.5)
         {
             return;
@@ -1176,7 +1630,7 @@ public partial class MainWindow : Window
         var eased = 1 - Math.Pow(1 - progress, 3);
         var offset = _libraryScrollStart +
                      (_libraryScrollTarget - _libraryScrollStart) * eased;
-        LibraryScrollViewer.ScrollToVerticalOffset(offset);
+        GetActiveLibraryScrollViewer().ScrollToVerticalOffset(offset);
 
         if (progress >= 1)
         {
@@ -1189,13 +1643,14 @@ public partial class MainWindow : Window
         if (!_isLibraryScrollAnimating) return;
         CompositionTarget.Rendering -= AnimateLibraryScroll;
         _isLibraryScrollAnimating = false;
-        _libraryScrollTarget = LibraryScrollViewer.VerticalOffset;
+        _libraryScrollTarget = GetActiveLibraryScrollViewer().VerticalOffset;
     }
 
     private void ReaderViewport_SizeChanged(object sender, SizeChangedEventArgs e) => ScheduleLayout();
 
     private void Window_Drop(object sender, DragEventArgs e)
     {
+        DropOverlay.Visibility = Visibility.Collapsed;
         if (e.Data.GetData(DataFormats.FileDrop) is string[] { Length: > 0 } files)
         {
             if (Directory.Exists(files[0]) &&
@@ -1206,7 +1661,9 @@ public partial class MainWindow : Window
 
     private async void Window_Closing(object? sender, CancelEventArgs e)
     {
+        _gamepadCancellation.Cancel();
         SaveLocalHistory();
+        SavePreferencesSync();
         _onlineBrowser?.Suspend();
         _onlineDetailBrowser?.Suspend();
         _onlineCancellation.Cancel();
@@ -1222,6 +1679,9 @@ public partial class MainWindow : Window
             return;
         }
         _layoutDebounce.Stop();
+        _toastTimer.Stop();
+        _cursorHideTimer.Stop();
+        StopPanInertia();
         StopLibraryScrollAnimation();
         FinishSlideAnimation();
         _libraryLoadCancellation.Cancel();

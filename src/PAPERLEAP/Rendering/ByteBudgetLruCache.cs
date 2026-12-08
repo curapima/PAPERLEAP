@@ -76,13 +76,18 @@ public sealed class ByteBudgetLruCache<TKey, TValue> where TKey : notnull
     public bool TryGet(
         TKey key,
         out TValue? value,
-        CacheRetention minimumRetention = CacheRetention.Transient)
+        CacheRetention minimumRetention = CacheRetention.Transient,
+        bool recordMiss = true)
     {
         lock (_gate)
         {
             if (!_entries.TryGetValue(key, out var node))
             {
-                _misses++;
+                if (recordMiss)
+                {
+                    _misses++;
+                }
+
                 value = default;
                 return false;
             }
@@ -97,11 +102,23 @@ public sealed class ByteBudgetLruCache<TKey, TValue> where TKey : notnull
             else
             {
                 var lru = GetRetentionList(node.Value.Retention);
-                lru.Remove(node);
-                lru.AddFirst(node);
+                if (!ReferenceEquals(lru.First, node))
+                {
+                    lru.Remove(node);
+                    lru.AddFirst(node);
+                }
             }
+
             value = node.Value.Value;
             return true;
+        }
+    }
+
+    public bool ContainsKey(TKey key)
+    {
+        lock (_gate)
+        {
+            return _entries.ContainsKey(key);
         }
     }
 

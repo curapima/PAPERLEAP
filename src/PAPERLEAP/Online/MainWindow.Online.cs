@@ -60,7 +60,7 @@ public partial class MainWindow
         }
         catch (OperationCanceledException) { }
         catch (Exception exception)
-        { MessageBox.Show(this, exception.Message, "无法打开在线书库", MessageBoxButton.OK, MessageBoxImage.Information); }
+        { ShowToast($"无法打开在线书库：{exception.Message}", 3200); }
     }
 
     private async void OnlineChapters_Click(object sender, RoutedEventArgs e)
@@ -75,7 +75,8 @@ public partial class MainWindow
 
     private OnlineLibraryView CreateOnlineBrowser(OnlineShelfEntry? entry = null)
     {
-        var browser = new OnlineLibraryView(_sourceCatalog!, _onlineCache!, PluginDirectory, shelf: Shelf, shelfEntry: entry);
+        var browser = new OnlineLibraryView(_sourceCatalog!, _onlineCache!, PluginDirectory,
+            shelf: Shelf, shelfEntry: entry, preferences: _preferencesStore);
         browser.HomeRequested += async (_, _) => await ShowLibraryRootAsync();
         browser.OpenSelectionAsync = async selection =>
         {
@@ -100,6 +101,7 @@ public partial class MainWindow
         LibrarySurface.Visibility = Visibility.Collapsed;
         OnlineSurface.Content = browser;
         OnlineSurface.Visibility = Visibility.Visible;
+        UpdateNavigationChrome();
         browser.Resume();
     }
 
@@ -108,6 +110,7 @@ public partial class MainWindow
         if (OnlineSurface.Visibility == Visibility.Visible && OnlineSurface.Content is OnlineLibraryView browser)
             browser.Suspend();
         OnlineSurface.Visibility = Visibility.Collapsed;
+        UpdateNavigationChrome();
     }
 
     private async Task OpenOnlineSelectionAsync(OnlineSelection selection, int initialPage = 0)
@@ -143,6 +146,7 @@ public partial class MainWindow
         ShowReader();
         EmptyState.Visibility = Visibility.Collapsed;
         SyncSlider();
+        ResetReaderScrollForTurn();
         _initialPreviewPending = true;
         _layoutRequestVersion++;
         _layoutDebounce.Stop();
@@ -157,6 +161,7 @@ public partial class MainWindow
         if ((uint)index >= (uint)current.Chapters.Count) return;
         _isSwitchingBook = true;
         _viewModel.ReportStatus("正在打开" + (offset > 0 ? "下一章…" : "上一章…"));
+        ShowToast(offset > 0 ? "正在加载下一章…" : "正在加载上一章…", 2000);
         try
         {
             var chapter = current.Chapters[index];
@@ -166,12 +171,13 @@ public partial class MainWindow
             using var preview = new OnlineComicDocument(current.Source.Id, current.Comic.Id, chapter.Id, pages, _onlineCache!);
             await preview.RenderAsync(RenderRequest.FullPage(0, 256), token);
             await OpenOnlineSelectionAsync(current with { ChapterIndex = index, Pages = pages }, offset < 0 ? int.MaxValue : 0);
+            ShowToast($"已切换至{(offset > 0 ? "下一章" : "上一章")}：{chapter.Title}", 2000);
         }
         catch (OperationCanceledException) { }
         catch (Exception exception)
         {
             _viewModel.ReportStatus("切换章节失败，再次翻页可重试。");
-            MessageBox.Show(this, OnlineImageCache.DescribeError(exception), "无法切换章节", MessageBoxButton.OK, MessageBoxImage.Information);
+            ShowToast($"切换章节失败：{OnlineImageCache.DescribeError(exception)}", 3400);
         }
         finally { _isSwitchingBook = false; }
     }

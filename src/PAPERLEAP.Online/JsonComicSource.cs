@@ -18,7 +18,16 @@ public abstract class JsonComicSource : IConfigurableComicSource
     {
         DefaultSettings = new SourceConnectionSettings(apiBaseUrl).Validate();
         _settings = DefaultSettings;
-        _client = client ?? new HttpClient(new HttpClientHandler { AllowAutoRedirect = false });
+        _client = client ?? new HttpClient(new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            AutomaticDecompression = System.Net.DecompressionMethods.GZip
+                                     | System.Net.DecompressionMethods.Deflate
+                                     | System.Net.DecompressionMethods.Brotli,
+            MaxConnectionsPerServer = 16,
+            EnableMultipleHttp2Connections = true,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5)
+        });
         _client.Timeout = TimeSpan.FromSeconds(25);
         _client.MaxResponseContentBufferSize = 8 * 1024 * 1024;
     }

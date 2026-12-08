@@ -8,7 +8,7 @@
   <ItemGroup>
     <ProjectReference Include="..\PAPERLEAP.Core\PAPERLEAP.Core.csproj" />
     <PackageReference Include="SharpCompress" Version="0.50.4" />
-    <PackageReference Include="SixLabors.ImageSharp" Version="3.1.12" />
+    <PackageReference Include="SkiaSharp" Version="3.119.4" />
     <ProjectReference Include="..\PAPERLEAP.Online\PAPERLEAP.Online.csproj" />
   </ItemGroup>
 </Project>
