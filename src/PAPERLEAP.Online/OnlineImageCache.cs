@@ -20,7 +20,8 @@ public sealed class OnlineImageCache : IDisposable
     private readonly long _memoryBudget;
     private readonly HttpClient _client;
     private readonly SemaphoreSlim[] _locks = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1)).ToArray();
-    private readonly SemaphoreSlim _downloads = new(6);
+    private readonly SemaphoreSlim _downloads = new(2);
+    private readonly SemaphoreSlim _requestStartGate = new(1, 1);
     private readonly object _indexGate = new();
     private readonly Dictionary<string, DateTimeOffset> _cooldowns = new();
     private readonly Dictionary<string, DiskEntry> _diskIndex = new(StringComparer.OrdinalIgnoreCase);
@@ -29,6 +30,8 @@ public sealed class OnlineImageCache : IDisposable
     private long _trackedDiskBytes;
     private bool _diskIndexInitialized;
     private long _memoryUsedBytes;
+    private DateTimeOffset _lastRequestStarted;
+    private static readonly TimeSpan MinimumRequestInterval = TimeSpan.FromMilliseconds(350);
 
     public string DirectoryPath => _directory;
 
@@ -159,6 +162,7 @@ public sealed class OnlineImageCache : IDisposable
             byte[] data;
             try
             {
+                await WaitForRequestStartAsync(cancellationToken).ConfigureAwait(false);
                 data = await DownloadAsync(sourceId, page, cancellationToken).ConfigureAwait(false);
             }
             finally
@@ -189,6 +193,26 @@ public sealed class OnlineImageCache : IDisposable
         finally
         {
             gate.Release();
+        }
+    }
+
+    private async Task WaitForRequestStartAsync(CancellationToken cancellationToken)
+    {
+        await _requestStartGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var elapsed = DateTimeOffset.UtcNow - _lastRequestStarted;
+            var delay = MinimumRequestInterval - elapsed;
+            if (delay > TimeSpan.Zero)
+            {
+                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+            }
+
+            _lastRequestStarted = DateTimeOffset.UtcNow;
+        }
+        finally
+        {
+            _requestStartGate.Release();
         }
     }
 

@@ -511,7 +511,11 @@ public partial class MainWindow : Window
                 _initialPreviewPending = false;
                 var previewCap = isInitialPreview && ShouldUseInitialPreview() ? 768 : (int?)null;
                 await ApplyLayoutAndRenderAsync(previewCap);
-                if (previewCap is null && passVersion == _layoutRequestVersion) return;
+                if (previewCap is null && passVersion == _layoutRequestVersion)
+                {
+                    StartOnlineChapterPrefetch();
+                    return;
+                }
                 if (previewCap is not null)
                 {
                     // Paint the preview frame immediately, then upgrade to full DPI without waiting 90ms.
@@ -714,7 +718,11 @@ public partial class MainWindow : Window
         if (e.PropertyName is nameof(ReaderViewModel.CurrentPage) or nameof(ReaderViewModel.PageCount))
         {
             SyncSlider();
-            if (e.PropertyName == nameof(ReaderViewModel.CurrentPage)) RecordLocalProgress();
+            if (e.PropertyName == nameof(ReaderViewModel.CurrentPage))
+            {
+                CancelOnlineChapterPrefetch();
+                RecordLocalProgress();
+            }
         }
         else if (e.PropertyName == nameof(ReaderViewModel.HasDocument))
         {
@@ -1667,6 +1675,7 @@ public partial class MainWindow : Window
         _onlineBrowser?.Suspend();
         _onlineDetailBrowser?.Suspend();
         _onlineCancellation.Cancel();
+        CancelOnlineChapterPrefetch();
         _shelfSaveTimer.Stop();
         if (!_closeAfterShelfSave && _onlineSelection is not null)
         {

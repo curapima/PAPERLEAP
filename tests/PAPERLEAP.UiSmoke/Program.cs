@@ -13,6 +13,7 @@ using System.Xml.Linq;
 using PAPERLEAP;
 using PAPERLEAP.Library;
 using PAPERLEAP.Online;
+using PAPERLEAP.Sources.Komiic;
 using PAPERLEAP.Sources.Web;
 
 internal static class Program
@@ -21,9 +22,11 @@ internal static class Program
     private static readonly string Output = Path.Combine(Root, "artifacts/online-library-qa");
     private static readonly string Data = Path.Combine(Output, "data-" + Guid.NewGuid().ToString("N"));
     private static int _checks;
+    private static bool _komiicSearch;
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
+        _komiicSearch = args.Contains("--komiic-search", StringComparer.Ordinal);
         Directory.CreateDirectory(Data);
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         var x = XElement.Load(Path.Combine(Root, "src/PAPERLEAP/App.xaml"));
@@ -33,7 +36,14 @@ internal static class Program
         var exit = 1;
         app.Dispatcher.BeginInvoke(async () =>
         {
-            try { await RunAsync(); exit = 0; Console.WriteLine($"PASS: {_checks} UI checks; screenshots: {Output}"); }
+            try
+            {
+                await RunAsync();
+                exit = 0;
+                Console.WriteLine(_komiicSearch
+                    ? "PASS: Komiic UI search for 海贼王"
+                    : $"PASS: {_checks} UI checks; screenshots: {Output}");
+            }
             catch (Exception e) { Console.WriteLine(e); }
             finally { app.Shutdown(); }
         });
@@ -43,9 +53,12 @@ internal static class Program
 
     private static async Task RunAsync()
     {
-        var source = new FakeSource();
+        var fakeSource = new FakeSource();
+        IComicSource source = _komiicSearch ? new KomiicSource() : fakeSource;
         using var catalog = new SourceCatalog([source, .. WebSources.Create()], Path.Combine(Data, "plugins"));
-        using var cache = new OnlineImageCache(Path.Combine(Data, "cache"), new ImageHandler());
+        using var cache = _komiicSearch
+            ? new OnlineImageCache(Path.Combine(Data, "cache"))
+            : new OnlineImageCache(Path.Combine(Data, "cache"), new ImageHandler());
         var shelf = new OnlineShelfStore(Path.Combine(Data, "shelf.json"));
         var window = new MainWindow { Width = 1240, Height = 860, WindowStartupLocation = WindowStartupLocation.CenterScreen };
         Set(window, "_onlineShelf", shelf);
@@ -61,6 +74,17 @@ internal static class Program
         await Wait(() => Get<OnlineLibraryView>(window, "_onlineBrowser") is not null, "browser mounted");
         var view = Get<OnlineLibraryView>(window, "_onlineBrowser");
         var list = Find<ListBox>(view, "ComicList");
+        if (_komiicSearch)
+        {
+            Find<TextBox>(view, "SearchBox").Text = "海贼王";
+            Click(view, "SearchButton");
+            await Wait(() => !Get<bool>(view, "_queryBusy"), "Komiic search settled", TimeSpan.FromSeconds(60));
+            if (list.Items.Count == 0) throw new InvalidDataException("Komiic returned no results for 海贼王.");
+            Console.WriteLine($"Komiic search returned {list.Items.Count} results, first title: {((OnlineComicItem)list.Items[0]).Comic.Title}");
+            Screenshot(window, "komiic-search-one-piece.png");
+            window.Close();
+            return;
+        }
         await Wait(() => list.Items.Count == 24 && !Get<bool>(view, "_queryBusy"), "first page");
         await Wait(() => list.Items.Cast<OnlineComicItem>().All(i => i.Cover is not null), "covers loaded");
         Check(Find<ContentControl>(window, "OnlineSurface").Visibility == Visibility.Visible, "online uses main window");
@@ -75,14 +99,14 @@ internal static class Program
         else throw new Exception("Source picker popup missing");
         picker.IsDropDownOpen = false;
 
-        source.FailNext = true;
+        fakeSource.FailNext = true;
         Click(view, "MoreButton");
         await Wait(() => !Get<bool>(view, "_queryBusy"), "failed pagination settles");
         Check(Find<Button>(view, "MoreButton").IsVisible, "failed page can retry");
         Check(list.Items.Count == 24, "failure preserves list");
         Click(view, "MoreButton");
         await Wait(() => list.Items.Count == 47 && !Get<bool>(view, "_queryBusy"), "duplicate boundary is deduplicated");
-        Check(source.Offsets.SequenceEqual(new[] { 0, 24, 24 }), "retry keeps server offset");
+        Check(fakeSource.Offsets.SequenceEqual(new[] { 0, 24, 24 }), "retry keeps server offset");
         var scroll = Visual<ScrollViewer>(list)!;
         scroll.ScrollToVerticalOffset(350);
         await Task.Delay(60);
@@ -100,11 +124,11 @@ internal static class Program
         await Wait(() => Find<Grid>(window, "ReaderSurface").Visibility == Visibility.Visible && shelf.RecentBooks.Count == 1, "read without favorite");
         Check(shelf.Books.Count == 0, "reading is separate from favorites");
         Check(shelf.RecentBooks[0].Progress!.PageIndex == 0, "first-page progress recorded");
-        var queries = source.Offsets.Count;
+        var queries = fakeSource.Offsets.Count;
         Invoke(window, "LibraryButton_Click", window, new RoutedEventArgs(Button.ClickEvent));
         await Wait(() => Find<ContentControl>(window, "OnlineSurface").Visibility == Visibility.Visible, "return from reader");
         Check(ReferenceEquals(Find<ContentControl>(window, "OnlineSurface").Content, view), "same browsing session retained");
-        Check(source.Offsets.Count == queries && list.Items.Count == 47, "return does not refetch list");
+        Check(fakeSource.Offsets.Count == queries && list.Items.Count == 47, "return does not refetch list");
         Check(view.IsDetailVisible, "reader returns to chapter page");
         view.GoBack();
         await Task.Delay(60);
@@ -127,7 +151,7 @@ internal static class Program
         Invoke(window, "OnlineButton_Click", window, new RoutedEventArgs(Button.ClickEvent));
         await Task.Delay(80);
         Check(list.Items.Count == 47, "home roundtrip retains library");
-        source.SlowNext = true;
+        fakeSource.SlowNext = true;
         Click(view, "MoreButton");
         await Wait(() => Get<bool>(view, "_queryBusy"), "append started");
         view.Suspend(); view.Resume();
@@ -145,10 +169,10 @@ internal static class Program
     }
 
     private static void Check(bool ok, string message) { if (!ok) throw new Exception(message); _checks++; Console.WriteLine("OK " + message); }
-    private static async Task Wait(Func<bool> check, string message)
+    private static async Task Wait(Func<bool> check, string message, TimeSpan? timeout = null)
     {
-        var timeout = DateTime.UtcNow.AddSeconds(12);
-        while (!check()) { if (DateTime.UtcNow > timeout) throw new TimeoutException(message); await Task.Delay(25); }
+        var deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromSeconds(12));
+        while (!check()) { if (DateTime.UtcNow > deadline) throw new TimeoutException(message); await Task.Delay(25); }
         Check(true, message);
     }
     private static T Find<T>(FrameworkElement e, string name) => (T)e.FindName(name);
