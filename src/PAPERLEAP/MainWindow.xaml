@@ -38,6 +38,7 @@
   </WindowChrome.WindowChrome>
 
   <Window.Resources>
+    <BooleanToVisibilityConverter x:Key="VisibleWhenTrue" />
     <Thickness x:Key="ReaderPageMargin">6</Thickness>
     <SolidColorBrush x:Key="ReaderCanvasBrush" Color="#FFFFFF" />
     <SolidColorBrush x:Key="ReaderCardBackground" Color="#FFFFFF" />
@@ -111,6 +112,7 @@
     <!-- 书库条目：无框悬浮封面 + 书脊渐变 + hover 加深投影/封面轻放大 + 右键菜单 -->
     <DataTemplate x:Key="LibraryItemTemplate">
       <Button Style="{StaticResource LibraryCardButton}"
+              MouseEnter="LibraryCard_Preview" GotKeyboardFocus="LibraryCard_Preview"
               ToolTip="{Binding FullPath}" Click="LibraryItem_Click"
               ContextMenuOpening="LibraryItem_ContextMenuOpening">
         <Button.ContextMenu>
@@ -140,7 +142,7 @@
                 <ProgressBar VerticalAlignment="Bottom" Style="{StaticResource CoverProgressBar}"
                              Value="{Binding ProgressPercent, Mode=OneWay}" ToolTip="{Binding ProgressLabel}" />
                 <Border x:Name="LastReadBadge" Visibility="Collapsed" VerticalAlignment="Top"
-                        HorizontalAlignment="Left" Margin="8" Padding="7,3" CornerRadius="5" Background="#E0247B64">
+                        HorizontalAlignment="Left" Margin="8" Padding="7,3" CornerRadius="5" Background="#E6161616">
                   <TextBlock Text="上次阅读" Foreground="White" FontSize="10.5" FontWeight="SemiBold" />
                 </Border>
               </Grid>
@@ -162,7 +164,7 @@
           </Grid>
           <TextBlock Margin="1,0" FontSize="13" FontWeight="SemiBold" Foreground="#161616"
                      Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
-          <TextBlock Margin="1,4,1,0" FontSize="11" Foreground="#8F8F8F"
+          <TextBlock Margin="1,4,1,0" FontSize="11.5" Foreground="{StaticResource LibrarySubtext}"
                      Text="{Binding TypeLabel}" TextTrimming="CharacterEllipsis" />
         </StackPanel>
       </Button>
@@ -209,6 +211,7 @@
 
     <DataTemplate x:Key="RecentReadingTemplate">
       <Button Style="{StaticResource LibraryCardButton}" Click="RecentRead_Click" ToolTip="{Binding ProgressLabel}"
+              MouseEnter="LibraryCard_Preview" GotKeyboardFocus="LibraryCard_Preview"
               ContextMenuOpening="RecentItem_ContextMenuOpening">
         <Button.ContextMenu>
           <ContextMenu />
@@ -230,7 +233,7 @@
             </Grid>
           </Border>
           <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Margin="1,12,0,0" TextTrimming="CharacterEllipsis" />
-          <TextBlock Text="{Binding ProgressLabel}" Foreground="#777777" FontSize="11" Margin="1,5,0,0" TextTrimming="CharacterEllipsis" />
+          <TextBlock Text="{Binding ProgressLabel}" Foreground="{StaticResource LibrarySubtext}" FontSize="11.5" Margin="1,5,0,0" TextTrimming="CharacterEllipsis" />
         </StackPanel>
       </Button>
       <DataTemplate.Triggers>
@@ -265,6 +268,7 @@
 
     <DataTemplate x:Key="OnlineShelfTemplate">
       <StackPanel x:Name="ShelfCardRoot" Width="196" Margin="0,0,24,28"
+                  MouseEnter="LibraryCard_Preview" GotKeyboardFocus="LibraryCard_Preview"
                   ContextMenuOpening="ShelfItem_ContextMenuOpening">
         <StackPanel.ContextMenu>
           <ContextMenu />
@@ -288,7 +292,7 @@
                 </Grid>
               </Border>
               <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Margin="1,12,0,0" TextTrimming="CharacterEllipsis" />
-              <TextBlock Text="{Binding ProgressLabel}" Foreground="#777777" FontSize="11" Margin="1,5,0,0" TextTrimming="CharacterEllipsis" />
+              <TextBlock Text="{Binding ProgressLabel}" Foreground="{StaticResource LibrarySubtext}" FontSize="11.5" Margin="1,5,0,0" TextTrimming="CharacterEllipsis" />
             </StackPanel>
           </Button>
           <Button x:Name="ShelfCardRemoveButton" Width="26" Height="26" Padding="0" Margin="0,8,8,0"
@@ -367,10 +371,23 @@
         <RowDefinition x:Name="StatusRow" Height="42" />
       </Grid.RowDefinitions>
 
+      <controls:LibraryBackdrop x:Name="Backdrop" Grid.RowSpan="2" Visibility="Collapsed" />
+
       <!-- ================= 顶部：标题栏 + 阅读工具栏 ================= -->
       <Border x:Name="TopToolbar" Grid.Row="0" Panel.ZIndex="30" VerticalAlignment="Top"
-              Background="#FFFFFF" ClipToBounds="True"
-              BorderBrush="{StaticResource SubtleBorder}" BorderThickness="0,0,0,1">
+              ClipToBounds="True" BorderThickness="0,0,0,1">
+        <Border.Style>
+          <Style TargetType="Border">
+            <Setter Property="Background" Value="White" />
+            <Setter Property="BorderBrush" Value="{StaticResource SubtleBorder}" />
+            <Style.Triggers>
+              <DataTrigger Binding="{Binding Visibility, ElementName=Backdrop}" Value="Visible">
+                <Setter Property="Background" Value="#A8FAFAFA" />
+                <Setter Property="BorderBrush" Value="#18000000" />
+              </DataTrigger>
+            </Style.Triggers>
+          </Style>
+        </Border.Style>
         <Border.RenderTransform>
           <TranslateTransform x:Name="TopToolbarTransform" />
         </Border.RenderTransform>
@@ -389,8 +406,10 @@
             </Grid.ColumnDefinitions>
 
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-              <Image Width="28" Height="28" Source="/PAPERLEAP;component/Assets/app-icon.png"
-                     RenderOptions.BitmapScalingMode="HighQuality" />
+              <Border Width="25" Height="25" CornerRadius="6" Background="{StaticResource Accent}">
+                <TextBlock Text="PL" Foreground="White" FontSize="11.5" FontWeight="Bold"
+                           VerticalAlignment="Center" HorizontalAlignment="Center" />
+              </Border>
               <TextBlock Margin="10,0,0,0" VerticalAlignment="Center"
                          FontSize="13.5" FontWeight="SemiBold" Text="PAPERLEAP" />
               <Border Style="{StaticResource Divider}" Margin="12,0,10,0" />
@@ -416,16 +435,17 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
               </Grid.ColumnDefinitions>
-              <TextBlock Foreground="{StaticResource MutedText}" FontSize="11.5" VerticalAlignment="Center"
+              <TextBlock Foreground="{StaticResource SecondaryText}" FontSize="11.5" VerticalAlignment="Center"
+                         Visibility="{Binding HasDocument, Converter={StaticResource VisibleWhenTrue}}"
                          Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
               <Border x:Name="GamepadStatusBadge" Grid.Column="1" Visibility="Collapsed" Margin="10,0,0,0" Padding="8,3"
-                      CornerRadius="10" Background="#EEF7F4" BorderBrush="#CBE5DC" BorderThickness="1"
+                      CornerRadius="10" Background="#F5F5F5" BorderBrush="#DADADA" BorderThickness="1"
                       VerticalAlignment="Center" WindowChrome.IsHitTestVisibleInChrome="True"
                       ToolTip="Xbox：LB/RB 前后翻页 · 方向键选择/翻页 · A 确认/下一页 · B 返回&#10;摇杆滚动 · LT/RT 缩放 · Menu 全屏 · View 工具栏 · X 重试 · Y 单双页">
                 <StackPanel Orientation="Horizontal">
-                  <Ellipse Width="6" Height="6" Fill="#2D9B7A" Margin="0,0,5,0" VerticalAlignment="Center" />
+                  <Ellipse Width="6" Height="6" Fill="{StaticResource Accent}" Margin="0,0,5,0" VerticalAlignment="Center" />
                   <TextBlock x:Name="GamepadStatus" Text="Xbox 未连接" FontSize="10" FontWeight="Medium"
-                             Foreground="#216E57" VerticalAlignment="Center" />
+                             Foreground="{StaticResource PrimaryText}" VerticalAlignment="Center" />
                 </StackPanel>
               </Border>
             </Grid>
@@ -859,7 +879,7 @@
 
       <!-- ================= 书库区 ================= -->
       <Grid x:Name="LibrarySurface" Grid.Row="1" Panel.ZIndex="20"
-            Background="#FAFAFA" Visibility="Collapsed">
+            Background="Transparent" Visibility="Collapsed">
         <Grid.RowDefinitions>
           <RowDefinition Height="Auto" />
           <RowDefinition Height="*" />
@@ -889,7 +909,7 @@
                 </Border>
               </StackPanel>
               <!-- 根目录副标题 -->
-              <TextBlock x:Name="LibraryPath" Margin="1,6,0,0" Foreground="{StaticResource SecondaryText}" FontSize="12"
+              <TextBlock x:Name="LibraryPath" Margin="1,6,0,0" Foreground="{StaticResource LibrarySubtext}" FontSize="12"
                          Text="支持 PDF、图片文件夹与 ZIP/CBZ/7Z 漫画包" TextTrimming="CharacterEllipsis" />
               <!-- 文件夹内可点击面包屑导航 -->
               <ItemsControl x:Name="LibraryBreadcrumbs" Margin="0,6,0,0" Visibility="Collapsed">
@@ -903,7 +923,7 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                       <TextBlock x:Name="Sep" Text="›" Margin="4,0" Foreground="#BDBDBD" FontSize="12" VerticalAlignment="Center" />
                       <Button x:Name="CrumbBtn" Padding="5,2" Margin="0" FontSize="12"
-                              Foreground="{StaticResource SecondaryText}" Content="{Binding Name}"
+                              Foreground="{StaticResource LibrarySubtext}" Content="{Binding Name}"
                               Click="Breadcrumb_Click" />
                     </StackPanel>
                     <DataTemplate.Triggers>
@@ -964,10 +984,10 @@
               <ComboBoxItem Content="仅看未读" />
             </ComboBox>
             <Border x:Name="FolderResumeBanner" Grid.Column="3" Visibility="Collapsed"
-                    Background="#FFFFFF" BorderBrush="#CBE5DC" BorderThickness="1" CornerRadius="10"
+                    Background="#DEFFFFFF" BorderBrush="#30000000" BorderThickness="1" CornerRadius="10"
                     Padding="12,5,6,5" VerticalAlignment="Center">
               <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                <Ellipse Width="7" Height="7" Fill="#2D9B7A" Margin="0,0,8,0" VerticalAlignment="Center" />
+                <Ellipse Width="7" Height="7" Fill="{StaticResource Accent}" Margin="0,0,8,0" VerticalAlignment="Center" />
                 <TextBlock x:Name="FolderResumeText" MaxWidth="260" FontSize="11.5"
                            Foreground="{StaticResource PrimaryText}" VerticalAlignment="Center"
                            TextTrimming="CharacterEllipsis" />
@@ -977,7 +997,7 @@
             </Border>
           </Grid>
 
-          <Border Height="1" Margin="0,18,0,0" Background="#EBEBEB" />
+          <Border Height="1" Margin="0,18,0,0" Background="#19000000" />
         </StackPanel>
 
         <ScrollViewer x:Name="LibraryScrollViewer" Grid.Row="1" VerticalScrollBarVisibility="Auto"
@@ -994,7 +1014,7 @@
                 <Button DockPanel.Dock="Right" Content="找漫画 →" Click="OnlineButton_Click" />
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                   <TextBlock Text="在线书架" FontSize="18" FontWeight="SemiBold" />
-                  <TextBlock x:Name="OnlineShelfCount" Foreground="#888888" Margin="12,5,0,0" />
+                  <TextBlock x:Name="OnlineShelfCount" Foreground="{StaticResource LibrarySubtext}" Margin="12,5,0,0" />
                 </StackPanel>
               </DockPanel>
               <Border x:Name="ShelfMessageBanner" Visibility="Collapsed" Margin="0,0,0,14" Padding="14,10"
@@ -1006,14 +1026,14 @@
                              FontSize="12" VerticalAlignment="Center" />
                 </DockPanel>
               </Border>
-              <Border x:Name="OnlineShelfEmpty" Background="#F1F1F1" CornerRadius="10" Padding="24">
+              <Border x:Name="OnlineShelfEmpty" Background="#65FFFFFF" BorderBrush="#17000000" BorderThickness="1" CornerRadius="10" Padding="24">
                 <DockPanel>
                   <Button DockPanel.Dock="Right" Content="浏览在线漫画" Click="OnlineButton_Click"
                           Style="{StaticResource PrimaryButton}" VerticalAlignment="Center" />
                   <StackPanel>
                     <TextBlock Text="发现下一本想读的漫画" FontSize="15" FontWeight="SemiBold" />
                     <TextBlock Text="进入在线书库浏览封面，直接开始阅读；喜欢的漫画可以收藏。"
-                               Foreground="#777777" Margin="0,8,14,0" TextWrapping="Wrap" />
+                               Foreground="{StaticResource LibrarySubtext}" Margin="0,8,14,0" TextWrapping="Wrap" />
                   </StackPanel>
                 </DockPanel>
               </Border>

@@ -86,25 +86,18 @@ public sealed class OnlineContentStore(OnlineImageCache cache)
         }
     }
 
-    public async Task PrefetchChapterImagesAsync(
-        IComicSource source,
-        string comicId,
-        string chapterId,
-        CancellationToken token)
-    {
-        var pages = await GetPagesAsync(source, comicId, chapterId, token).ConfigureAwait(false);
-        await PrefetchPagesAsync(source.Id, pages, token).ConfigureAwait(false);
-    }
-
     public async Task PrefetchPagesAsync(
         string sourceId,
         IReadOnlyList<OnlinePage> pages,
         CancellationToken token)
     {
-        foreach (var page in pages)
+        // Submit in reading order on one worker, without waiting for each response.
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        foreach (var batch in pages.Chunk(4))
         {
             token.ThrowIfCancellationRequested();
-            await cache.GetAsync(sourceId, page, token).ConfigureAwait(false);
+            await Task.WhenAll(batch.Select(page =>
+                cache.GetAsync(sourceId, page, OnlineImagePriority.Prefetch, token))).ConfigureAwait(false);
         }
     }
 

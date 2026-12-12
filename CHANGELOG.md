@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 — 2026-12-12
+
+- Add a paper-textured halftone backdrop to the library. It uses loaded covers and responds to mouse, keyboard, and controller selection.
+- Prefetch and decode online pages ahead of the reading direction and warm adjacent chapters. Keep visible-page downloads responsive by reserving capacity and retaining overlapping requests when turning pages.
+- Add GoDa, MKZhan, Dongmanmanhua, WeebCentral, and Rawkuma, bringing the built-in source list to 16. Remove the unavailable Manhuadui entry.
+- Update CopyManga and Baozimh endpoints, adjust MangaDex requests, and support image CDN redirects while keeping credentials scoped to the original host.
+
 ## 0.3.0 — 2026-12-08
 
 - Overhaul reader interactions: drag-to-pan with inertia coasting, swipe-to-turn-page gestures, cursor-anchored `Ctrl + wheel` zoom, smart scroll-then-turn wheel behavior when zoomed, auto scroll reset on page turn, RTL/LTR edge hover cues, inline retry on failed pages, and toolbar focus hygiene so keyboard reading keys never stall.

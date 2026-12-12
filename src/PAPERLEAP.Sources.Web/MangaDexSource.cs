@@ -5,6 +5,11 @@ namespace PAPERLEAP.Sources.Web;
 
 public sealed class MangaDexSource : WebSource
 {
+    // MangaDex rejects browser User-Agents on api.mangadex.org with a redirect to /edge/challenge.
+    private static readonly IReadOnlyDictionary<string, string> ApiHeaders = new Dictionary<string, string>
+    {
+        ["User-Agent"] = "PAPERLEAP/0.3 (+https://github.com/paperleap)"
+    };
     public override string Id => "mangadex";
     public override string Name => "MangaDex";
     public override Uri Website => new("https://mangadex.org/");
@@ -16,7 +21,7 @@ public sealed class MangaDexSource : WebSource
         limit = Math.Clamp(limit, 1, 50);
         var query = $"manga?limit={limit}&offset={offset}&includes[]=cover_art&contentRating[]=safe&contentRating[]=suggestive&order[followedCount]=desc";
         if (!string.IsNullOrWhiteSpace(keyword)) query += "&title=" + Escape(keyword.Trim());
-        var root = await JsonAsync(Settings, query, cancellationToken).ConfigureAwait(false);
+        var root = await JsonAsync(Settings, query, cancellationToken, ApiHeaders).ConfigureAwait(false);
         var comics = Required(root, "data").EnumerateArray().Select(c =>
         {
             var id = Text(c, "id");
@@ -36,7 +41,7 @@ public sealed class MangaDexSource : WebSource
         var chapters = new List<OnlineChapter>();
         for (var offset = 0; offset < 10000; offset += 500)
         {
-            var root = await JsonAsync(settings, $"manga/{Escape(comicId)}/feed?limit=500&offset={offset}&includes[]=scanlation_group&order[volume]=asc&order[chapter]=asc&contentRating[]=safe&contentRating[]=suggestive&contentRating[]=erotica&contentRating[]=pornographic", cancellationToken).ConfigureAwait(false);
+            var root = await JsonAsync(settings, $"manga/{Escape(comicId)}/feed?limit=500&offset={offset}&includes[]=scanlation_group&order[volume]=asc&order[chapter]=asc&contentRating[]=safe&contentRating[]=suggestive&contentRating[]=erotica&contentRating[]=pornographic", cancellationToken, ApiHeaders).ConfigureAwait(false);
             var data = Required(root, "data").EnumerateArray().ToArray();
             foreach (var chapter in data)
             {
@@ -56,7 +61,7 @@ public sealed class MangaDexSource : WebSource
     }
     public override async Task<IReadOnlyList<OnlinePage>> GetPagesAsync(string comicId, string chapterId, CancellationToken cancellationToken)
     {
-        var root = await JsonAsync(Settings, $"at-home/server/{Escape(chapterId)}", cancellationToken).ConfigureAwait(false);
+        var root = await JsonAsync(Settings, $"at-home/server/{Escape(chapterId)}", cancellationToken, ApiHeaders).ConfigureAwait(false);
         var chapter = Required(root, "chapter");
         var prefix = Text(root, "baseUrl").TrimEnd('/') + "/data/" + Text(chapter, "hash") + "/";
         return Pages(Required(chapter, "data").EnumerateArray().Select(f => prefix + f.GetString()));

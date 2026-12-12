@@ -16,6 +16,19 @@ public partial class MainWindow
 
     private sealed record BreadcrumbSegment(string Name, string? FullPath, bool IsFirst, bool IsCurrent);
 
+    private void LibraryCard_Preview(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement card) return;
+        var cover = card.DataContext switch
+        {
+            LibraryItemViewModel local => local.Cover1,
+            RecentReadingItem recent => recent.Cover,
+            OnlineShelfItem shelf => shelf.Cover,
+            _ => null
+        };
+        _ = Backdrop.PreviewAsync(card, cover);
+    }
+
     private void UpdateNavigationChrome()
     {
         var activeStyle = TryFindResource("NavTabActiveButton") as Style;

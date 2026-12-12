@@ -15,6 +15,7 @@
     <SolidColorBrush x:Key="StrongBorder" Color="#DCDCDC" />
     <SolidColorBrush x:Key="PrimaryText" Color="#111111" />
     <SolidColorBrush x:Key="SecondaryText" Color="#6E6E6E" />
+    <SolidColorBrush x:Key="LibrarySubtext" Color="#393939" />
     <SolidColorBrush x:Key="MutedText" Color="#A8A8A8" />
     <SolidColorBrush x:Key="Accent" Color="#161616" />
     <SolidColorBrush x:Key="AccentHover" Color="#000000" />
@@ -25,7 +26,7 @@
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate>
-            <Border BorderBrush="#4C7BBA" BorderThickness="2" CornerRadius="6" Margin="-3" />
+            <Border BorderBrush="#242424" BorderThickness="2" CornerRadius="6" Margin="-3" />
           </ControlTemplate>
         </Setter.Value>
       </Setter>
@@ -126,7 +127,7 @@
                 </Setter>
               </Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True">
-                <Setter TargetName="Base" Property="Background" Value="#DCE8F8" />
+                <Setter TargetName="Base" Property="Background" Value="#DDDDDD" />
               </Trigger>
               <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.35" /></Trigger>
             </ControlTemplate.Triggers>
@@ -606,7 +607,9 @@
 
     <!-- ============ 导航标签激活态 ============ -->
     <Style x:Key="NavTabActiveButton" TargetType="Button" BasedOn="{StaticResource ToolbarButton}">
-      <Setter Property="Background" Value="#EFEFEF" />
+      <Setter Property="Background" Value="#CEFFFFFF" />
+      <Setter Property="BorderBrush" Value="#24000000" />
+      <Setter Property="BorderThickness" Value="1" />
       <Setter Property="FontWeight" Value="SemiBold" />
       <Setter Property="Foreground" Value="{StaticResource PrimaryText}" />
     </Style>
@@ -847,18 +850,18 @@
 
     <!-- ============ 封面底部细进度条（0% 时隐形，保持布局兼容） ============ -->
     <Style x:Key="CoverProgressBar" TargetType="ProgressBar">
-      <Setter Property="Height" Value="4" />
+      <Setter Property="Height" Value="5" />
       <Setter Property="Minimum" Value="0" />
       <Setter Property="Maximum" Value="100" />
-      <Setter Property="Foreground" Value="#42A68A" />
-      <Setter Property="Background" Value="#44000000" />
+      <Setter Property="Foreground" Value="{StaticResource Accent}" />
+      <Setter Property="Background" Value="#D9FFFFFF" />
       <Setter Property="BorderThickness" Value="0" />
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="ProgressBar">
             <Grid SnapsToDevicePixels="True" ClipToBounds="True">
               <Border x:Name="PART_Track" Background="{TemplateBinding Background}" />
-              <Border x:Name="PART_Indicator" HorizontalAlignment="Left"
+              <Border x:Name="PART_Indicator" HorizontalAlignment="Left" Margin="0,1"
                       Background="{TemplateBinding Foreground}" />
             </Grid>
             <ControlTemplate.Triggers>
@@ -886,7 +889,12 @@
               <Border.RenderTransform>
                 <TranslateTransform x:Name="Lift" Y="0" />
               </Border.RenderTransform>
-              <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" />
+              <Grid>
+                <themes:SystemDropShadowChrome xmlns:themes="clr-namespace:Microsoft.Windows.Themes;assembly=PresentationFramework.Aero2"
+                    Height="272" VerticalAlignment="Top" Margin="-5,-1,5,0"
+                    Color="#41000000" CornerRadius="5" IsHitTestVisible="False" />
+                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" />
+              </Grid>
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
@@ -913,7 +921,7 @@
                 <Setter TargetName="CardRoot" Property="Opacity" Value="0.72" />
               </Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True">
-                <Setter TargetName="CardRoot" Property="Background" Value="#DCE8F8" />
+                <Setter TargetName="CardRoot" Property="Background" Value="#BFFFFFFF" />
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>

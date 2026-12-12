@@ -5,6 +5,8 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using PAPERLEAP.Controls;
 using PAPERLEAP.Domain;
 using PAPERLEAP.Rendering;
 using PAPERLEAP.Rendering.Images;
@@ -80,6 +82,27 @@ public partial class OnlineLibraryView : UserControl
     private bool _isBrowseScrollAnimating;
 
     public bool IsDetailVisible => DetailSurface.Visibility == Visibility.Visible;
+    internal LibraryBackdrop? Backdrop { get; set; }
+
+    private void ComicCard_Preview(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: OnlineComicItem item } card)
+            _ = Backdrop?.PreviewAsync(card, item.Cover);
+    }
+
+    private void SetCover(OnlineComicItem item, BitmapSource image, CancellationToken token)
+    {
+        if (token.IsCancellationRequested) return;
+        item.Cover = image;
+        if (IsDetailVisible)
+        {
+            if (item == ComicList.SelectedItem) Backdrop?.Offer(image, preferred: true);
+        }
+        else
+        {
+            Backdrop?.Offer(image, preferred: item == _comics.FirstOrDefault());
+        }
+    }
     internal bool IsChapterDescending => _chapterDescending;
 
     public OnlineLibraryView(SourceCatalog catalog, OnlineImageCache cache, string pluginDirectory,
@@ -165,6 +188,7 @@ public partial class OnlineLibraryView : UserControl
         _queryBusy = true;
         if (!append)
         {
+            Backdrop?.BeginView();
             StopBrowseScrollAnimation();
             ShowBrowse();
             _canLoadMore = false;
@@ -223,7 +247,7 @@ public partial class OnlineLibraryView : UserControl
                             var savedCover = await OnlineShelfItem.LoadCoverAsync(_shelf.CoverPath(source.Id, item.Comic.Id));
                             if (savedCover is not null)
                             {
-                                await Dispatcher.InvokeAsync(() => { if (!ct.IsCancellationRequested) item.Cover = savedCover; });
+                                await Dispatcher.InvokeAsync(() => SetCover(item, savedCover, ct));
                                 return;
                             }
                         }
@@ -231,9 +255,10 @@ public partial class OnlineLibraryView : UserControl
                         var page = new OnlinePage("cover", uri, 300, 420,
                             new Dictionary<string, string> { ["Referer"] = source.Website.ToString() });
                         using var document = new OnlineComicDocument(source.Id, item.Comic.Id, "cover", [page], _cache);
-                        var rendered = await document.RenderAsync(RenderRequest.FullPage(0, 320), ct);
+                        var rendered = await document.RenderAsync(
+                            RenderRequest.FullPage(0, 320) with { Purpose = RenderPurpose.Thumbnail }, ct);
                         var image = WpfBitmapAdapter.ToBitmapSource(rendered);
-                        await Dispatcher.InvokeAsync(() => { if (!ct.IsCancellationRequested) item.Cover = image; });
+                        await Dispatcher.InvokeAsync(() => SetCover(item, image, ct));
                         if (_shelf?.Find(source.Id, item.Comic.Id) is not null)
                             await _shelf.SaveCoverAsync(source.Id, item.Comic.Id, OnlineShelfItem.EncodeCover(image));
                     }
@@ -254,6 +279,8 @@ public partial class OnlineLibraryView : UserControl
         BrowseSurface.Visibility = SearchToolbar.Visibility = Visibility.Collapsed;
         DetailSurface.Visibility = Visibility.Visible;
         DetailCover.DataContext = item;
+        Backdrop?.BeginView();
+        Backdrop?.Offer(item.Cover, preferred: true);
         ComicTitle.Text = item.Comic.Title;
         UpdateShelfButton();
         SetBusy();
@@ -582,6 +609,8 @@ public partial class OnlineLibraryView : UserControl
     public void Resume()
     {
         _suspended = false;
+        Backdrop?.Offer(IsDetailVisible ? (ComicList.SelectedItem as OnlineComicItem)?.Cover
+            : _comics.FirstOrDefault(item => item.Cover is not null)?.Cover);
         if (_initialized && IsDetailVisible && _chapters.Count == 0 && ComicList.SelectedItem is not null)
         {
             _forceChapters = true;

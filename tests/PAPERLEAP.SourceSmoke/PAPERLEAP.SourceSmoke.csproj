@@ -4,6 +4,9 @@
     <TargetFramework>net8.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../src/PAPERLEAP.Sources.Komiic/PAPERLEAP.Sources.Komiic.csproj" />
+    <ProjectReference Include="../../src/PAPERLEAP.Sources.CopyManga/PAPERLEAP.Sources.CopyManga.csproj" />
+    <ProjectReference Include="../../src/PAPERLEAP.Sources.Zaimanhua/PAPERLEAP.Sources.Zaimanhua.csproj" />
     <ProjectReference Include="../../src/PAPERLEAP.Sources.Web/PAPERLEAP.Sources.Web.csproj" />
   </ItemGroup>
 </Project>

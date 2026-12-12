@@ -23,6 +23,7 @@ public sealed class ByteBudgetLruCache<TKey, TValue> where TKey : notnull
     private readonly Func<TValue, long> _sizeOf;
     private readonly long _budget;
     private long _used;
+    private long _protectedBytes;
     private long _hits;
     private long _misses;
     private long _evictions;
@@ -97,7 +98,7 @@ public sealed class ByteBudgetLruCache<TKey, TValue> where TKey : notnull
             {
                 RemoveFromRetentionList(node);
                 node.Value.Retention = minimumRetention;
-                GetRetentionList(minimumRetention).AddFirst(node);
+                AddToRetentionList(node);
             }
             else
             {
@@ -136,7 +137,8 @@ public sealed class ByteBudgetLruCache<TKey, TValue> where TKey : notnull
                 _used -= existing.Value.Size;
             }
 
-            var node = GetRetentionList(retention).AddFirst(new Entry(key, value, size, retention));
+            var node = new LinkedListNode<Entry>(new Entry(key, value, size, retention));
+            AddToRetentionList(node);
             _entries.Add(key, node);
             _used += size;
 
@@ -160,6 +162,7 @@ public sealed class ByteBudgetLruCache<TKey, TValue> where TKey : notnull
                 lru.Clear();
             }
             _used = 0;
+            _protectedBytes = 0;
         }
     }
 
@@ -182,8 +185,29 @@ public sealed class ByteBudgetLruCache<TKey, TValue> where TKey : notnull
     private LinkedList<Entry> GetRetentionList(CacheRetention retention) =>
         _lruByRetention[(int)retention];
 
-    private void RemoveFromRetentionList(LinkedListNode<Entry> node) =>
+    private void AddToRetentionList(LinkedListNode<Entry> node)
+    {
+        var list = GetRetentionList(node.Value.Retention);
+        list.AddFirst(node);
+        if (node.Value.Retention != CacheRetention.Protected) return;
+
+        // Without aging, a long reading session eventually protects every byte and
+        // each newly decoded prefetch evicts itself. Keep at least the latest page.
+        _protectedBytes += node.Value.Size;
+        while (_protectedBytes > _budget - _budget / 4 && list.Count > 1)
+        {
+            var oldest = list.Last!;
+            RemoveFromRetentionList(oldest);
+            oldest.Value.Retention = CacheRetention.Normal;
+            GetRetentionList(CacheRetention.Normal).AddFirst(oldest);
+        }
+    }
+
+    private void RemoveFromRetentionList(LinkedListNode<Entry> node)
+    {
+        if (node.Value.Retention == CacheRetention.Protected) _protectedBytes -= node.Value.Size;
         GetRetentionList(node.Value.Retention).Remove(node);
+    }
 }
 
 public enum CacheRetention

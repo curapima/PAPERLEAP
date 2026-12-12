@@ -1,12 +1,20 @@
 using System.Buffers;
+using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 
 namespace PAPERLEAP.Online;
 
+public enum OnlineImagePriority
+{
+    Standard,
+    Prefetch,
+    Visible
+}
+
 /// <summary>
-/// Shared disk + hot-RAM cache. Striped locks coalesce foreground/prefetch downloads
+/// Shared disk + hot-RAM cache. Per-image locks coalesce foreground/prefetch downloads
 /// without retaining keys; an O(1) in-memory disk index avoids O(N) directory scans on every write.
 /// </summary>
 public sealed class OnlineImageCache : IDisposable
@@ -19,10 +27,13 @@ public sealed class OnlineImageCache : IDisposable
     private readonly long _budget;
     private readonly long _memoryBudget;
     private readonly HttpClient _client;
-    private readonly SemaphoreSlim[] _locks = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1)).ToArray();
-    private readonly SemaphoreSlim _downloads = new(2);
-    private readonly SemaphoreSlim _requestStartGate = new(1, 1);
+    private readonly Dictionary<string, ImageGate> _locks = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _downloads = new(6, 6);
+    private readonly SemaphoreSlim _backgroundSlots = new(4, 4);
+    private readonly RequestPacer _standardPacer = new(TimeSpan.FromMilliseconds(350));
+    private readonly RequestPacer _prefetchPacer = new(TimeSpan.FromMilliseconds(80));
     private readonly object _indexGate = new();
+    private readonly object _memoryGate = new();
     private readonly Dictionary<string, DateTimeOffset> _cooldowns = new();
     private readonly Dictionary<string, DiskEntry> _diskIndex = new(StringComparer.OrdinalIgnoreCase);
     private readonly LinkedList<MemoryEntry> _memoryLru = new();
@@ -30,8 +41,6 @@ public sealed class OnlineImageCache : IDisposable
     private long _trackedDiskBytes;
     private bool _diskIndexInitialized;
     private long _memoryUsedBytes;
-    private DateTimeOffset _lastRequestStarted;
-    private static readonly TimeSpan MinimumRequestInterval = TimeSpan.FromMilliseconds(350);
 
     public string DirectoryPath => _directory;
 
@@ -84,7 +93,7 @@ public sealed class OnlineImageCache : IDisposable
         }
 
         // Offline pages may have been cached in hot RAM under their request hash; clear hot RAM conservatively.
-        lock (_indexGate)
+        lock (_memoryGate)
         {
             _memoryMap.Clear();
             _memoryLru.Clear();
@@ -102,12 +111,15 @@ public sealed class OnlineImageCache : IDisposable
         _client.Timeout = Timeout.InfiniteTimeSpan;
     }
 
-    public async Task<byte[]> GetAsync(string sourceId, OnlinePage page, CancellationToken cancellationToken)
+    public Task<byte[]> GetAsync(string sourceId, OnlinePage page, CancellationToken cancellationToken) =>
+        GetAsync(sourceId, page, OnlineImagePriority.Standard, cancellationToken);
+
+    public async Task<byte[]> GetAsync(
+        string sourceId, OnlinePage page, OnlineImagePriority priority, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (page.Url.Scheme is not ("https" or "http")) throw new InvalidDataException("图片地址必须是 HTTP 或 HTTPS。");
-        var hash = CacheHash(sourceId, page);
-        var hex = Convert.ToHexString(hash);
-        var fileName = hex + ".image";
+        var hex = Convert.ToHexString(CacheHash(sourceId, page));
 
         // Fast O(1) hot-memory cache hit for repeated renders (zoom, resize, rapid page flips).
         if (TryGetFromMemory(hex, out var hotBytes))
@@ -115,12 +127,35 @@ public sealed class OnlineImageCache : IDisposable
             return hotBytes!;
         }
 
-        var path = Path.Combine(_directory, fileName);
-        var gate = _locks[hash[0] % _locks.Length];
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        // Queue speculative work before taking the image lock. A jump to a queued page can
+        // start immediately, while a page already being downloaded reuses that transfer.
+        var background = priority != OnlineImagePriority.Visible;
+        if (background) await _backgroundSlots.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (TryGetFromMemory(hex, out hotBytes))
+            if (SynchronizationContext.Current is not null)
+            {
+                return await Task.Run(() => LoadAsync(sourceId, page, hex, priority, cancellationToken),
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            return await LoadAsync(sourceId, page, hex, priority, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (background) _backgroundSlots.Release();
+        }
+    }
+
+    private async Task<byte[]> LoadAsync(
+        string sourceId, OnlinePage page, string hex, OnlineImagePriority priority, CancellationToken cancellationToken)
+    {
+        var fileName = hex + ".image";
+        var path = Path.Combine(_directory, fileName);
+        var gate = await EnterImageAsync(hex, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (TryGetFromMemory(hex, out var hotBytes))
             {
                 return hotBytes!;
             }
@@ -162,7 +197,10 @@ public sealed class OnlineImageCache : IDisposable
             byte[] data;
             try
             {
-                await WaitForRequestStartAsync(cancellationToken).ConfigureAwait(false);
+                if (priority == OnlineImagePriority.Standard)
+                    await _standardPacer.WaitAsync(cancellationToken).ConfigureAwait(false);
+                else if (priority == OnlineImagePriority.Prefetch)
+                    await _prefetchPacer.WaitAsync(cancellationToken).ConfigureAwait(false);
                 data = await DownloadAsync(sourceId, page, cancellationToken).ConfigureAwait(false);
             }
             finally
@@ -192,37 +230,71 @@ public sealed class OnlineImageCache : IDisposable
         }
         finally
         {
-            gate.Release();
+            gate.Semaphore.Release();
+            ReleaseReference(hex, gate);
         }
     }
 
-    private async Task WaitForRequestStartAsync(CancellationToken cancellationToken)
+    private sealed class RequestPacer(TimeSpan interval)
     {
-        await _requestStartGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        private readonly SemaphoreSlim _gate = new(1, 1);
+        private long _lastStart;
+
+        public async Task WaitAsync(CancellationToken token)
+        {
+            await _gate.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                var delay = interval - Stopwatch.GetElapsedTime(_lastStart);
+                if (delay > TimeSpan.Zero) await Task.Delay(delay, token).ConfigureAwait(false);
+                _lastStart = Stopwatch.GetTimestamp();
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
+    }
+
+    private sealed class ImageGate
+    {
+        public SemaphoreSlim Semaphore { get; } = new(1, 1);
+        public int References;
+    }
+
+    private async Task<ImageGate> EnterImageAsync(string key, CancellationToken token)
+    {
+        ImageGate gate;
+        lock (_locks)
+        {
+            if (!_locks.TryGetValue(key, out gate!)) _locks[key] = gate = new ImageGate();
+            gate.References++;
+        }
         try
         {
-            var elapsed = DateTimeOffset.UtcNow - _lastRequestStarted;
-            var delay = MinimumRequestInterval - elapsed;
-            if (delay > TimeSpan.Zero)
-            {
-                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
-            }
-
-            _lastRequestStarted = DateTimeOffset.UtcNow;
+            await gate.Semaphore.WaitAsync(token).ConfigureAwait(false);
+            return gate;
         }
-        finally
+        catch
         {
-            _requestStartGate.Release();
+            ReleaseReference(key, gate);
+            throw;
+        }
+    }
+
+    private void ReleaseReference(string key, ImageGate gate)
+    {
+        lock (_locks)
+        {
+            if (--gate.References == 0) _locks.Remove(key);
         }
     }
 
     public async Task InvalidateAsync(string sourceId, OnlinePage page, CancellationToken cancellationToken)
     {
-        var hash = CacheHash(sourceId, page);
-        var hex = Convert.ToHexString(hash);
+        var hex = Convert.ToHexString(CacheHash(sourceId, page));
         var fileName = hex + ".image";
-        var gate = _locks[hash[0] % _locks.Length];
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var gate = await EnterImageAsync(hex, cancellationToken).ConfigureAwait(false);
         try
         {
             RemoveFromMemory(hex);
@@ -235,7 +307,8 @@ public sealed class OnlineImageCache : IDisposable
         }
         finally
         {
-            gate.Release();
+            gate.Semaphore.Release();
+            ReleaseReference(hex, gate);
         }
     }
 
@@ -247,7 +320,7 @@ public sealed class OnlineImageCache : IDisposable
             return false;
         }
 
-        lock (_indexGate)
+        lock (_memoryGate)
         {
             if (_memoryMap.TryGetValue(key, out var node))
             {
@@ -270,7 +343,7 @@ public sealed class OnlineImageCache : IDisposable
     {
         if (_memoryBudget <= 0 || data.LongLength > _memoryBudget) return;
 
-        lock (_indexGate)
+        lock (_memoryGate)
         {
             if (_memoryMap.Remove(key, out var existing))
             {
@@ -293,7 +366,7 @@ public sealed class OnlineImageCache : IDisposable
 
     private void RemoveFromMemory(string key)
     {
-        lock (_indexGate)
+        lock (_memoryGate)
         {
             if (_memoryMap.Remove(key, out var existing))
             {
@@ -446,7 +519,7 @@ public sealed class OnlineImageCache : IDisposable
         var cooldownKey = sourceId + "\n" + page.Url.Authority;
         for (var attempt = 0; ; attempt++)
         {
-            lock (_indexGate)
+            lock (_cooldowns)
             {
                 if (_cooldowns.TryGetValue(cooldownKey, out var until) && until > DateTimeOffset.UtcNow)
                 {
@@ -461,32 +534,62 @@ public sealed class OnlineImageCache : IDisposable
             timeout.CancelAfter(TimeSpan.FromSeconds(25));
             try
             {
-                using var request = new HttpRequestMessage(HttpMethod.Get, page.Url);
-                if (page.Headers is { Count: > 0 } headers)
+                var uri = page.Url;
+                HttpResponseMessage? response = null;
+                for (var redirects = 0; ; redirects++)
                 {
-                    foreach (var header in headers)
+                    using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+                    if (page.Headers is { Count: > 0 } headers)
                     {
-                        request.Headers.TryAddWithoutValidation(header.Key, header.Value);
+                        var sameHost = string.Equals(uri.Authority, page.Url.Authority, StringComparison.OrdinalIgnoreCase);
+                        foreach (var header in headers)
+                        {
+                            if (!sameHost && (header.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase)
+                                || header.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase)))
+                            {
+                                continue;
+                            }
+                            request.Headers.TryAddWithoutValidation(header.Key, header.Value);
+                        }
+                    }
+
+                    response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
+                        .ConfigureAwait(false);
+                    if ((int)response.StatusCode is >= 300 and < 400 && response.Headers.Location is { } location && redirects < 4)
+                    {
+                        var next = new Uri(uri, location);
+                        response.Dispose();
+                        response = null;
+                        if (next.Scheme is not ("https" or "http"))
+                        {
+                            throw new InvalidDataException("图片跳转地址无效。");
+                        }
+                        uri = next;
+                        continue;
+                    }
+                    break;
+                }
+
+                using var finalResponse = response!;
+                if (finalResponse.StatusCode == HttpStatusCode.TooManyRequests)
+                {
+                    var until = finalResponse.Headers.RetryAfter?.Date
+                                ?? DateTimeOffset.UtcNow.Add(finalResponse.Headers.RetryAfter?.Delta ?? TimeSpan.FromMinutes(1));
+                    lock (_cooldowns)
+                    {
+                        if (!_cooldowns.TryGetValue(cooldownKey, out var current) || current < until)
+                            _cooldowns[cooldownKey] = until;
                     }
                 }
 
-                using var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
-                    .ConfigureAwait(false);
-                if (response.StatusCode == HttpStatusCode.TooManyRequests)
-                {
-                    var until = response.Headers.RetryAfter?.Date
-                                ?? DateTimeOffset.UtcNow.Add(response.Headers.RetryAfter?.Delta ?? TimeSpan.FromMinutes(1));
-                    lock (_indexGate) _cooldowns[cooldownKey] = until;
-                }
-
-                ThrowForStatus(response);
-                var contentLength = response.Content.Headers.ContentLength;
+                ThrowForStatus(finalResponse);
+                var contentLength = finalResponse.Content.Headers.ContentLength;
                 if (contentLength > MaxImageBytes)
                 {
                     throw new InvalidDataException("图片超过 32 MB 限制。");
                 }
 
-                var contentType = response.Content.Headers.ContentType?.MediaType;
+                var contentType = finalResponse.Content.Headers.ContentType?.MediaType;
                 if (page.Encryption is null && contentType is not null
                     && !contentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
                     && contentType != "application/octet-stream")
@@ -494,7 +597,7 @@ public sealed class OnlineImageCache : IDisposable
                     throw new InvalidDataException("漫画源返回了非图片内容，请稍后重试或在原站检查访问状态。");
                 }
 
-                await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+                await using var stream = await finalResponse.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
                 var initialCapacity = contentLength is > 0 and <= MaxImageBytes ? (int)contentLength : 64 * 1024;
                 using var buffer = new MemoryStream(initialCapacity);
                 var chunk = ArrayPool<byte>.Shared.Rent(64 * 1024);

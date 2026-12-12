@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http;
 using PAPERLEAP.Online;
@@ -11,6 +12,133 @@ namespace PAPERLEAP.Tests;
 
 public sealed class OnlineImageTests
 {
+    [Fact]
+    public async Task VisibleSpread_BypassesFullPrefetchQueueWithoutDuplicateDownloads()
+    {
+        using var folder = new TestFolder();
+        using var entered = new SemaphoreSlim(0);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = new ConcurrentQueue<string>();
+        using var cache = new OnlineImageCache(folder.Path, new StubHandler(async (request, token) =>
+        {
+            calls.Enqueue(request.RequestUri!.AbsolutePath);
+            entered.Release();
+            await release.Task.WaitAsync(token);
+            return Bytes([1]);
+        }));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        var pages = Enumerable.Range(0, 6).Select(i => Page(i.ToString())).ToArray();
+        var background = pages.Select(page =>
+            cache.GetAsync("test", page, OnlineImagePriority.Prefetch, timeout.Token)).ToArray();
+        for (var i = 0; i < 4; i++) await entered.WaitAsync(timeout.Token);
+        Assert.Equal(4, calls.Count);
+
+        // Neither visible page may wait behind the four stalled background requests.
+        var visible = pages.Skip(4).Select(page =>
+            cache.GetAsync("test", page, OnlineImagePriority.Visible, timeout.Token)).ToArray();
+        await entered.WaitAsync(timeout.Token);
+        await entered.WaitAsync(timeout.Token);
+        release.SetResult();
+        await Task.WhenAll(background.Concat(visible));
+        Assert.Equal(new[] { "/0", "/1", "/2", "/3", "/4", "/5" }, calls.Order());
+    }
+
+    [Fact]
+    public Task MovingWindow_UsesNaturalSizesAndPreservesOverlappingTransfers() =>
+        ReaderResponsivenessTests.RunOnDispatcherAsync(async () =>
+    {
+        using var folder = new TestFolder();
+        var portrait = EncodeImage(60, 120, SKColors.Black, SKEncodedImageFormat.Png);
+        var landscape = EncodeImage(120, 60, SKColors.Gray, SKEncodedImageFormat.Png);
+        var calls = new ConcurrentQueue<int>();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cache = new OnlineImageCache(folder.Path, new StubHandler(async (request, token) =>
+        {
+            var index = int.Parse(request.RequestUri!.Segments.Last());
+            calls.Enqueue(index);
+            if (index == 3) await release.Task.WaitAsync(token);
+            return Bytes(index % 2 == 0 ? portrait : landscape, "image/png");
+        }));
+        using var reader = new ReaderViewModel();
+        var pages = Enumerable.Range(0, 15).Select(i => Page(i.ToString()) with { Width = 0, Height = 0 }).ToArray();
+        var doc = new OnlineComicDocument("test", "book", "chapter", pages, cache);
+        await reader.OpenAsync(() => doc, "test");
+        var settings = new PageLayoutSettings(1000, 700, FitMode.FitPage, 1, 1.25);
+        var renderer = (PageRenderService)typeof(ReaderViewModel).GetField("_renderer",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(reader)!;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await reader.RenderVisibleAsync(Widths(), reader.BeginRenderPass(), settings);
+        // The stalled second spread cannot block a later one or cause the entire chapter to download.
+        await WaitForSpread(1);
+        await WaitForSpread(5);
+        while (Directory.GetFiles(folder.Path, "*.image").Length < 12) await Task.Delay(5, timeout.Token);
+        Assert.Equal(Enumerable.Range(0, 13), calls.Order());
+        reader.GoNext();
+        Assert.True(reader.TryApplyCachedVisible(Widths(), settings));
+        Assert.All(reader.VisiblePages, slot => Assert.True(slot.Image?.IsFrozen));
+        while (Directory.GetFiles(folder.Path, "*.image").Length < 14) await Task.Delay(5, timeout.Token);
+        release.SetResult();
+        await WaitForSpread(3);
+        reader.GoNext();
+        Assert.True(reader.TryApplyCachedVisible(Widths(), settings));
+        Assert.Equal(Enumerable.Range(0, 15), calls.Order());
+
+        Dictionary<PageSlotViewModel, int> Widths()
+        {
+            var sizes = settings.Calculate(reader.VisiblePages.Select(slot => slot.PageSize).ToArray());
+            return reader.VisiblePages.Select((slot, i) => (slot, sizes[i].PixelWidth))
+                .ToDictionary(pair => pair.slot, pair => pair.PixelWidth);
+        }
+
+        async Task WaitForSpread(int first)
+        {
+            var sizes = settings.Calculate([new PageSize(120, 60), new PageSize(60, 120)]);
+            while (!renderer.IsCached(RenderRequest.FullPage(first, sizes[0].PixelWidth)) ||
+                   !renderer.IsCached(RenderRequest.FullPage(first + 1, sizes[1].PixelWidth)))
+                await Task.Delay(5, timeout.Token);
+        }
+    });
+
+    [Fact]
+    public Task JumpAndSuspend_CancelOldWindowAndRespectMeteredReadingDirection() =>
+        ReaderResponsivenessTests.RunOnDispatcherAsync(async () =>
+    {
+        using var folder = new TestFolder();
+        var png = EncodeImage(60, 90, SKColors.Gray, SKEncodedImageFormat.Png);
+        var started = new ConcurrentQueue<int>();
+        var cancelled = new ConcurrentQueue<int>();
+        using var cache = new OnlineImageCache(folder.Path, new StubHandler(async (request, token) =>
+        {
+            var index = int.Parse(request.RequestUri!.Segments.Last());
+            started.Enqueue(index);
+            if (index is not (0 or 10))
+            {
+                try { await Task.Delay(Timeout.Infinite, token); }
+                catch (OperationCanceledException) { cancelled.Enqueue(index); throw; }
+            }
+            return Bytes(png, "image/png");
+        }));
+        using var reader = new ReaderViewModel { ReaderMode = ReaderMode.SinglePage };
+        var pages = Enumerable.Range(0, 16).Select(i => Page(i.ToString())).ToArray();
+        await reader.OpenAsync(() => new OnlineComicDocument("test", "book", "chapter", pages, cache,
+            hasImageQuota: true), "test");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        await Render();
+        while (started.Count < 3) await Task.Delay(5, timeout.Token);
+        reader.GoToPage(11);
+        reader.GoPrevious();
+        await Render();
+        while (started.Count < 7) await Task.Delay(5, timeout.Token);
+        reader.SuspendOnlineReading();
+        while (cancelled.Count < 5) await Task.Delay(5, timeout.Token);
+        Assert.Equal(new[] { 0, 1, 2, 8, 9, 10, 11 }, started.Order());
+        Assert.Equal(new[] { 1, 2, 8, 9, 11 }, cancelled.Order());
+
+        Task<bool> Render() => reader.RenderVisibleAsync(
+            new Dictionary<PageSlotViewModel, int> { [reader.VisiblePages[0]] = 256 },
+            reader.BeginRenderPass(), new PageLayoutSettings(800, 600, FitMode.FitPage, 1, 1));
+    });
+
     [Fact]
     public Task NavigatingIntoActivePrefetch_PreservesTheDownload() => ReaderResponsivenessTests.RunOnDispatcherAsync(async () =>
     {
@@ -244,5 +372,37 @@ public sealed class OnlineImageTests
         Assert.Equal(128, tile.Width);
         Assert.Equal(384, tile.Height);
         Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public async Task CrossHostImageRedirectFollowsCdnWithoutLeakingCredentials()
+    {
+        using var folder = new TestFolder();
+        var calls = 0;
+        using var cache = new OnlineImageCache(folder.Path, new StubHandler((request, _) =>
+        {
+            calls++;
+            if (request.RequestUri!.Host == "cdn1.test")
+            {
+                Assert.True(request.Headers.Contains("Cookie"));
+                Assert.True(request.Headers.Contains("Authorization"));
+                var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+                redirect.Headers.Location = new Uri("https://edge.cdn2.test/img.jpg");
+                return Task.FromResult(redirect);
+            }
+            Assert.Equal("edge.cdn2.test", request.RequestUri.Host);
+            Assert.False(request.Headers.Contains("Cookie"));
+            Assert.False(request.Headers.Contains("Authorization"));
+            Assert.Equal("https://example.test/chapter", request.Headers.Referrer!.ToString());
+            return Task.FromResult(Bytes([9, 8, 7]));
+        }));
+        var page = new OnlinePage("1", new Uri("https://cdn1.test/img.jpg"), 0, 0, new Dictionary<string, string>
+        {
+            ["Referer"] = "https://example.test/chapter",
+            ["Cookie"] = "secret=1",
+            ["Authorization"] = "Bearer secret"
+        });
+        Assert.Equal(new byte[] { 9, 8, 7 }, await cache.GetAsync("test", page, default));
+        Assert.Equal(2, calls);
     }
 }

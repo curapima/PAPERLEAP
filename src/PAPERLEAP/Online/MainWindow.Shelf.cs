@@ -43,13 +43,13 @@ public partial class MainWindow
         catch (Exception exception) { _viewModel.ReportStatus("阅读进度保存失败：" + exception.Message); }
     }
 
-    private async Task RefreshShelfAsync()
+    private async Task RefreshShelfAsync(bool enteringLibrary = false)
     {
+        if (_currentLibraryPath is not null || LibrarySurface.Visibility != Visibility.Visible) return;
         var version = ++_shelfDisplayVersion;
-        OnlineShelfSection.Visibility = _currentLibraryPath is null ? Visibility.Visible : Visibility.Collapsed;
-        LocalLibraryHeading.Visibility = _currentLibraryPath is null ? Visibility.Visible : Visibility.Collapsed;
+        if (!enteringLibrary) Backdrop.BeginView();
+        OnlineShelfSection.Visibility = LocalLibraryHeading.Visibility = Visibility.Visible;
         RecentReadingSection.Visibility = Visibility.Collapsed;
-        if (_currentLibraryPath is not null) return;
         await FlushOnlineProgressAsync();
         if (version != _shelfDisplayVersion || _currentLibraryPath is not null) return;
         var items = Shelf.Books.Select(entry => new OnlineShelfItem(entry)).ToArray();
@@ -89,6 +89,12 @@ public partial class MainWindow
             }
         });
         await Task.WhenAll(covers.Concat(recentCovers));
+        if (version != _shelfDisplayVersion) return;
+        var cover = recent.Select(item => item.Cover).FirstOrDefault(image => image is not null)
+            ?? items.Select(item => item.Cover).FirstOrDefault(image => image is not null);
+        Backdrop.Offer(cover, preferred: true);
+        if (cover is null && !enteringLibrary)
+            Backdrop.Offer(_currentLibraryItems.FirstOrDefault(item => item.Cover1 is not null)?.Cover1);
     }
 
     private async void RecentRead_Click(object sender, RoutedEventArgs e)

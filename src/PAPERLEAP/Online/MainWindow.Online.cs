@@ -1,4 +1,3 @@
-using System.Net.Http;
 using System.Windows;
 using System.Windows.Threading;
 using PAPERLEAP.Online;
@@ -48,7 +47,9 @@ public partial class MainWindow
     private OnlineLibraryView? _onlineBrowser;
     private OnlineLibraryView? _onlineDetailBrowser;
     private bool _returnToOnlineBrowser;
-    private CancellationTokenSource? _onlineChapterPrefetchCancellation;
+    private sealed record ChapterPrefetch(int Index, CancellationTokenSource Cancellation,
+        Task<IReadOnlyList<OnlinePage>> Pages);
+    private ChapterPrefetch? _chapterPrefetch;
 
     private async void OnlineButton_Click(object sender, RoutedEventArgs e)
     {
@@ -101,6 +102,7 @@ public partial class MainWindow
         ShowLibraryChrome();
         _libraryLoadCancellation.Cancel();
         LibrarySurface.Visibility = Visibility.Collapsed;
+        browser.Backdrop = Backdrop;
         OnlineSurface.Content = browser;
         OnlineSurface.Visibility = Visibility.Visible;
         UpdateNavigationChrome();
@@ -110,7 +112,10 @@ public partial class MainWindow
     private void HideOnlineBrowser()
     {
         if (OnlineSurface.Visibility == Visibility.Visible && OnlineSurface.Content is OnlineLibraryView browser)
+        {
+            browser.Backdrop = null;
             browser.Suspend();
+        }
         OnlineSurface.Visibility = Visibility.Collapsed;
         UpdateNavigationChrome();
     }
@@ -118,6 +123,13 @@ public partial class MainWindow
     private async Task OpenOnlineSelectionAsync(OnlineSelection selection, int initialPage = 0)
     {
         _onlineCancellation.Token.ThrowIfCancellationRequested();
+        // The edge may still be downloading the second page when the first is ready.
+        // Retain those transfers only when entering that exact chapter and page list.
+        if (_chapterPrefetch is not { Pages.IsCompletedSuccessfully: true } entering ||
+            entering.Index != selection.ChapterIndex || !ReferenceEquals(entering.Pages.Result, selection.Pages))
+        {
+            CancelOnlineChapterPrefetch();
+        }
         await FlushOnlineProgressAsync();
         var chapter = selection.Chapters[selection.ChapterIndex];
         SaveLocalHistory();
@@ -126,7 +138,8 @@ public partial class MainWindow
         try
         {
             await _viewModel.OpenAsync(() => new OnlineComicDocument(selection.Source.Id, selection.Comic.Id,
-                chapter.Id, selection.Pages, _onlineCache!), $"{selection.Comic.Title} · {chapter.Title}");
+                chapter.Id, selection.Pages, _onlineCache!, selection.Source is IAccountComicSource),
+                $"{selection.Comic.Title} · {chapter.Title}");
             _localBookPath = null;
             _onlineSelection = selection;
             _viewModel.GoToPage(initialPage);
@@ -161,18 +174,21 @@ public partial class MainWindow
         if (_onlineSelection is not { } current) return;
         var index = current.ChapterIndex + offset;
         if ((uint)index >= (uint)current.Chapters.Count) return;
-        CancelOnlineChapterPrefetch();
         _isSwitchingBook = true;
         _viewModel.ReportStatus("正在打开" + (offset > 0 ? "下一章…" : "上一章…"));
-        ShowToast(offset > 0 ? "正在加载下一章…" : "正在加载上一章…", 2000);
+        if (_chapterPrefetch?.Index != index)
+            ShowToast(offset > 0 ? "正在加载下一章…" : "正在加载上一章…", 2000);
         try
         {
             var chapter = current.Chapters[index];
             var token = _onlineCancellation.Token;
-            var pages = await _onlineContent!.GetPagesAsync(current.Source, current.Comic.Id, chapter.Id, token);
+            var pages = _chapterPrefetch is { } pending && pending.Index == index &&
+                !pending.Pages.IsFaulted && !pending.Pages.IsCanceled
+                ? await pending.Pages
+                : await _onlineContent!.GetPagesAsync(current.Source, current.Comic.Id, chapter.Id, token);
             // Keep the current chapter intact when the new chapter is unavailable.
             using var preview = new OnlineComicDocument(current.Source.Id, current.Comic.Id, chapter.Id, pages, _onlineCache!);
-            await preview.RenderAsync(RenderRequest.FullPage(0, 256), token);
+            await preview.RenderAsync(RenderRequest.FullPage(offset < 0 ? pages.Count - 1 : 0, 256), token);
             await OpenOnlineSelectionAsync(current with { ChapterIndex = index, Pages = pages }, offset < 0 ? int.MaxValue : 0);
             ShowToast($"已切换至{(offset > 0 ? "下一章" : "上一章")}：{chapter.Title}", 2000);
         }
@@ -187,49 +203,50 @@ public partial class MainWindow
 
     private void StartOnlineChapterPrefetch()
     {
-        if (_onlineSelection is not { } selection || _onlineContent is null) return;
+        if (_onlineSelection is not { } selection || _onlineContent is null ||
+            ReaderSurface.Visibility != Visibility.Visible || _onlineCancellation.IsCancellationRequested) return;
+
+        var backward = _viewModel.ReadingBackward;
+        var index = selection.ChapterIndex + (backward ? -1 : 1);
+        var remaining = backward ? _viewModel.CurrentPage
+            : selection.Pages.Count - _viewModel.CurrentPage - _viewModel.VisiblePages.Count;
+        var metered = selection.Source is IAccountComicSource;
+        if ((uint)index >= (uint)selection.Chapters.Count || remaining > (metered ? 1 : 4))
+        {
+            if (_chapterPrefetch?.Index != selection.ChapterIndex) CancelOnlineChapterPrefetch();
+            return;
+        }
+        if (_chapterPrefetch?.Index == index) return;
+
         CancelOnlineChapterPrefetch();
-        var cancellation = _onlineChapterPrefetchCancellation = new CancellationTokenSource();
-        _ = PrefetchOnlineChaptersAsync(selection, cancellation);
+        var cancellation = new CancellationTokenSource();
+        var token = cancellation.Token;
+        var pages = Task.Run(() => _onlineContent.GetPagesAsync(selection.Source, selection.Comic.Id,
+            selection.Chapters[index].Id, token), token);
+        _chapterPrefetch = new ChapterPrefetch(index, cancellation, pages);
+        _ = PrefetchChapterEdgeAsync(selection.Source.Id, pages, backward, metered ? 1 : 3, token);
     }
 
     private void CancelOnlineChapterPrefetch()
     {
-        var cancellation = _onlineChapterPrefetchCancellation;
-        _onlineChapterPrefetchCancellation = null;
-        cancellation?.Cancel();
+        if (_chapterPrefetch is not { } pending) return;
+        _chapterPrefetch = null;
+        pending.Cancellation.Cancel();
+        pending.Cancellation.Dispose();
     }
 
-    private async Task PrefetchOnlineChaptersAsync(
-        OnlineSelection selection,
-        CancellationTokenSource cancellation)
+    private async Task PrefetchChapterEdgeAsync(string sourceId, Task<IReadOnlyList<OnlinePage>> pagesTask,
+        bool backward, int limit, CancellationToken token)
     {
-        var token = cancellation.Token;
         try
         {
-            await Task.Delay(TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
-            await _onlineContent!.PrefetchPagesAsync(selection.Source.Id, selection.Pages, token).ConfigureAwait(false);
-
-            foreach (var index in new[] { selection.ChapterIndex - 1, selection.ChapterIndex + 1 })
-            {
-                if ((uint)index >= (uint)selection.Chapters.Count) continue;
-                await _onlineContent.PrefetchChapterImagesAsync(
-                    selection.Source,
-                    selection.Comic.Id,
-                    selection.Chapters[index].Id,
-                    token).ConfigureAwait(false);
-            }
+            var pages = await pagesTask.ConfigureAwait(false);
+            var edge = backward ? pages.TakeLast(limit).Reverse() : pages.Take(limit);
+            await _onlineContent!.PrefetchPagesAsync(sourceId, edge.ToArray(), token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception exception) when (exception is HttpRequestException or IOException or InvalidDataException) { }
-        finally
+        catch (Exception)
         {
-            if (ReferenceEquals(_onlineChapterPrefetchCancellation, cancellation))
-            {
-                _onlineChapterPrefetchCancellation = null;
-            }
-
-            cancellation.Dispose();
+            // A missing, locked or cancelled adjacent chapter must not interrupt reading.
         }
     }
 }

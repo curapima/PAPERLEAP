@@ -18,22 +18,40 @@ public sealed class OnlineComicDocument : IPagedDocument
     public bool SupportsRenderCancellation => true;
     public bool SupportsConcurrentRendering => true;
     public bool SupportsIsolatedPrefetchHandle => false;
+    public bool HasImageQuota { get; }
 
     public OnlineComicDocument(
         string sourceId,
         string comicId,
         string chapterId,
         IReadOnlyList<OnlinePage> pages,
-        OnlineImageCache cache)
+        OnlineImageCache cache,
+        bool hasImageQuota = false)
     {
         if (pages.Count is 0 or > 10000) throw new InvalidDataException("章节页数无效。");
         _sourceId = sourceId;
         _pages = pages.ToArray();
         _cache = cache;
+        HasImageQuota = hasImageQuota;
         FilePath = $"online://{Uri.EscapeDataString(sourceId)}/{Uri.EscapeDataString(comicId)}/{Uri.EscapeDataString(chapterId)}";
         _metadata = pages.Select((p, i) => new PageMetadata(i,
             p.Width > 0 && p.Height > 0 ? new PageSize(p.Width, p.Height) : new PageSize(1000, 1400))).ToArray();
         Snapshot = new DocumentSnapshot(FilePath, 0, DateTime.UnixEpoch, _metadata);
+    }
+
+    // Fetch outside the render workers so a slow transfer cannot occupy a decoder.
+    // Knowing both natural sizes before fitting a spread also avoids caching the wrong width.
+    public async Task PrefetchPageAsync(int pageIndex, CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var data = await _cache.GetAsync(_sourceId, _pages[pageIndex], OnlineImagePriority.Prefetch,
+            cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (FastImageHeaderReader.TryReadDimensions(data, out var size) &&
+            size.Width * size.Height <= FastImageDecoder.MaxSourcePixels)
+        {
+            _metadata[pageIndex] = new PageMetadata(pageIndex, size);
+        }
     }
 
     public async Task<RenderedPage> RenderAsync(RenderRequest request, CancellationToken cancellationToken)
@@ -41,7 +59,10 @@ public sealed class OnlineComicDocument : IPagedDocument
         ObjectDisposedException.ThrowIf(_disposed, this);
         if ((uint)request.PageIndex >= (uint)_pages.Length) throw new ArgumentOutOfRangeException(nameof(request));
         request.Region.Validate();
-        var data = await _cache.GetAsync(_sourceId, _pages[request.PageIndex], cancellationToken).ConfigureAwait(false);
+        var priority = request.Purpose == RenderPurpose.Thumbnail ? OnlineImagePriority.Standard
+            : request.Priority >= RenderPriority.Visible ? OnlineImagePriority.Visible : OnlineImagePriority.Prefetch;
+        var data = await _cache.GetAsync(_sourceId, _pages[request.PageIndex], priority, cancellationToken)
+            .ConfigureAwait(false);
         try
         {
             // Avoid redundant Task.Run queueing when already executing on a worker/ThreadPool thread.

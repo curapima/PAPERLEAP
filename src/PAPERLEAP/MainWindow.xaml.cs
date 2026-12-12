@@ -123,6 +123,7 @@ public partial class MainWindow : Window
             try
             {
                 await _viewModel.OpenAsync(filePath);
+                CancelOnlineChapterPrefetch();
                 _onlineSelection = null;
                 _localBookPath = Path.GetFullPath(filePath);
             }
@@ -196,6 +197,9 @@ public partial class MainWindow : Window
     {
         HideOnlineBrowser();
         _libraryLoadCancellation.Cancel();
+        ++_shelfDisplayVersion;
+        Backdrop.Clear();
+        Backdrop.Visibility = Visibility.Collapsed;
         ToolbarRow.Height = new GridLength(_isFullScreen ? 0 : 98);
         LibraryButton.Content = "← 返回书库";
         OnlineChaptersButton.Visibility = _onlineSelection is not null ? Visibility.Visible : Visibility.Collapsed;
@@ -215,7 +219,15 @@ public partial class MainWindow : Window
 
     private void ShowLibraryChrome()
     {
+        CancelOnlineChapterPrefetch();
+        _viewModel.SuspendOnlineReading();
         HideOnlineBrowser();
+        _libraryLoadCancellation.Cancel();
+        _libraryLoadCancellation.Dispose();
+        _libraryLoadCancellation = new CancellationTokenSource();
+        ++_shelfDisplayVersion;
+        Backdrop.BeginView();
+        Backdrop.Visibility = Visibility.Visible;
         CloseReaderDrawer();
         CloseJumpPageOverlay();
         CloseShortcutsOverlay();
@@ -242,14 +254,17 @@ public partial class MainWindow : Window
         _shelfOpenCancellation?.Cancel();
         _currentLibraryPath = null;
         ShowLibraryChrome();
+        var token = _libraryLoadCancellation.Token;
         LibraryTitle.Text = "书库";
         LibraryPath.Text = "支持 PDF、图片文件夹与 ZIP/CBZ/7Z 漫画包";
         UpdateBreadcrumbs(null);
         ResetFolderToolbarForRoot();
         LibraryBackButton.Visibility = Visibility.Collapsed;
         RemoveLibraryButton.Visibility = Visibility.Collapsed;
-        await RefreshShelfAsync();
+        await RefreshShelfAsync(enteringLibrary: true);
+        if (token.IsCancellationRequested) return;
         var items = await Task.Run(() => _libraryService.GetRootItems(_libraryRoots));
+        if (token.IsCancellationRequested) return;
         await DisplayLibraryItemsAsync(items, "还没有书库",
             "添加一个本地书库后，就可以像文件管理器一样逐层进入。");
     }
@@ -264,9 +279,9 @@ public partial class MainWindow : Window
         }
 
         _currentLibraryPath = Path.GetFullPath(folderPath);
-        ++_shelfDisplayVersion;
         RecentReadingSection.Visibility = OnlineShelfSection.Visibility = LocalLibraryHeading.Visibility = Visibility.Collapsed;
         ShowLibraryChrome();
+        var token = _libraryLoadCancellation.Token;
         LibraryTitle.Text = new DirectoryInfo(folderPath).Name;
         LibraryPath.Text = folderPath;
         UpdateBreadcrumbs(folderPath);
@@ -276,6 +291,7 @@ public partial class MainWindow : Window
             ? Visibility.Visible
             : Visibility.Collapsed;
         var items = await Task.Run(() => _libraryService.GetFolderItems(folderPath));
+        if (token.IsCancellationRequested) return;
         await DisplayLibraryItemsAsync(items, "这个文件夹是空的",
             "这里没有子文件夹或受支持的漫画。");
     }
@@ -285,9 +301,6 @@ public partial class MainWindow : Window
         string emptyTitle,
         string emptyDescription)
     {
-        _libraryLoadCancellation.Cancel();
-        _libraryLoadCancellation.Dispose();
-        _libraryLoadCancellation = new CancellationTokenSource();
         var cancellationToken = _libraryLoadCancellation.Token;
         StopLibraryScrollAnimation();
         _currentLibraryItems = items;
@@ -382,7 +395,10 @@ public partial class MainWindow : Window
                     cancellationToken.ThrowIfCancellationRequested();
                     var slot = Interlocked.Increment(ref cursor);
                     if (slot >= orderedIndices.Length) return;
-                    await _libraryService.PopulateCoversAsync(items[orderedIndices[slot]], cancellationToken);
+                    var item = items[orderedIndices[slot]];
+                    await _libraryService.PopulateCoversAsync(item, cancellationToken);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    Backdrop.Offer(item.Cover1, preferred: slot == 0);
                 }
             });
             await Task.WhenAll(workers);
@@ -427,7 +443,8 @@ public partial class MainWindow : Window
 
     private async Task ApplyLayoutAndRenderAsync(int? maximumRenderWidth = null)
     {
-        if (!_viewModel.HasDocument || _viewModel.VisiblePages.Count == 0)
+        if (!_viewModel.HasDocument || _viewModel.VisiblePages.Count == 0 ||
+            (_onlineSelection is not null && ReaderSurface.Visibility != Visibility.Visible))
         {
             return;
         }
@@ -606,6 +623,7 @@ public partial class MainWindow : Window
         if (allCached)
         {
             _layoutDebounce.Stop();
+            StartOnlineChapterPrefetch();
             return;
         }
 
@@ -720,7 +738,6 @@ public partial class MainWindow : Window
             SyncSlider();
             if (e.PropertyName == nameof(ReaderViewModel.CurrentPage))
             {
-                CancelOnlineChapterPrefetch();
                 RecordLocalProgress();
             }
         }
@@ -1669,6 +1686,8 @@ public partial class MainWindow : Window
 
     private async void Window_Closing(object? sender, CancelEventArgs e)
     {
+        Backdrop.Clear();
+        ++_shelfDisplayVersion;
         _gamepadCancellation.Cancel();
         SaveLocalHistory();
         SavePreferencesSync();

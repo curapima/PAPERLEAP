@@ -7,11 +7,11 @@ public sealed class BaoziSource : WebSource
 {
     public override string Id => "baozimh";
     public override string Name => "包子漫画";
-    public override Uri Website => new("https://www.baozimh.com/");
+    public override Uri Website => new("https://cn.twmanga.com/");
     public BaoziSource() : this(null) { }
-    public BaoziSource(HttpClient? client) : base("https://www.baozimh.com/", client) { }
+    public BaoziSource(HttpClient? client) : base("https://cn.twmanga.com/", client) { }
     protected override bool AllowRedirect(Uri from, Uri to) => base.AllowRedirect(from, to) ||
-        to.Scheme == "https" && new[] { "baozimh.com", "twmanga.com", "webmota.com", "kukuc.co", "dinnerku.com" }
+        to.Scheme == "https" && new[] { "baozimh.com", "twmanga.com", "twbzmg.com", "czmanga.com", "webmota.com", "kukuc.co", "dinnerku.com" }
             .Any(domain => to.Host == domain || to.Host.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase));
 
     public override Task<ComicSearchResult> SearchAsync(string keyword, int offset, int limit, CancellationToken cancellationToken)
@@ -65,7 +65,7 @@ public sealed class BaoziSource : WebSource
             images.AddRange(doc.QuerySelectorAll(".comic-contain amp-img, .comic-contain img, .comic-article img, .chapter-img img, .chapter-img amp-img")
                 .Select(img => Attr(img, "data-src") is { Length: > 0 } data ? data : Attr(img, "src"))
                 .Where(s => s.Length > 0 && !s.Contains("/cover/") && !s.Contains("loading.gif"))
-                .Select(s => Absolute(next.AbsoluteUri, s)));
+                .Select(s => NormalizeImageHost(Absolute(next.AbsoluteUri, s))));
             var link = doc.QuerySelectorAll("a[href]").FirstOrDefault(a => Clean(a.TextContent) is "下一页" or "下一頁");
             if (link is null) return Pages(images.Distinct(StringComparer.Ordinal), next);
             var following = new Uri(next, Attr(link, "href"));
@@ -77,5 +77,17 @@ public sealed class BaoziSource : WebSource
             next = following;
         }
         throw new InvalidDataException("包子漫画：章节分页数量异常。");
+    }
+
+    private static string NormalizeImageHost(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return url;
+        if (uri.Host.Equals("s1.bzcdn.net", StringComparison.OrdinalIgnoreCase)
+            || uri.Host.Equals("s1.baozicdn.com", StringComparison.OrdinalIgnoreCase))
+        {
+            var builder = new UriBuilder(uri) { Host = "as-rsa1-usla.baozicdn.com", Port = -1 };
+            return builder.Uri.AbsoluteUri;
+        }
+        return url;
     }
 }

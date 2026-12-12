@@ -1109,6 +1109,7 @@ public partial class MainWindow
     {
         if (!_viewModel.HasDocument) return;
         ShowReader();
+        if (_onlineSelection is not null) ScheduleLayout();
         RestoreReaderFocus();
     }
 

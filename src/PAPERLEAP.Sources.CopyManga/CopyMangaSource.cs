@@ -7,17 +7,17 @@ public sealed class CopyMangaSource : JsonComicSource
 {
     public override string Id => "copymanga";
     public override string Name => "拷贝漫画";
-    public override Uri Website => new("https://www.copy200.com/");
+    public override Uri Website => new("https://www.mangacopy.com/");
     public override string AuthorizationScheme => "Token";
     public CopyMangaSource() : this(null) { }
-    public CopyMangaSource(HttpClient? client) : base("https://mapi.hotmangasd.com/api/v3/", client) { }
+    public CopyMangaSource(HttpClient? client) : base("https://api.2024manga.com/api/v3/", client) { }
 
     private static readonly IReadOnlyDictionary<string, string> ApiHeaders = new Dictionary<string, string>
     {
-        ["Origin"] = "https://m.relamanhua.org",
-        ["Version"] = "2025.11.21",
-        ["Webp"] = "1",
-        ["platform"] = "1"
+        ["version"] = "2024.04.28",
+        ["webp"] = "1",
+        ["platform"] = "3",
+        ["X-Requested-With"] = "com.manga2020.app"
     };
 
     private async Task<JsonElement> QueryAsync(SourceConnectionSettings settings, string path, CancellationToken token)
@@ -32,8 +32,8 @@ public sealed class CopyMangaSource : JsonComicSource
     {
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
         limit = Math.Clamp(limit, 1, 50);
-        var path = string.IsNullOrWhiteSpace(keyword) ? "comics?ordering=-popular" : "search/comic?q=" + Escape(keyword.Trim());
-        var result = await QueryAsync(Settings, $"{path}&limit={limit}&offset={offset}&platform=1", cancellationToken).ConfigureAwait(false);
+        var path = string.IsNullOrWhiteSpace(keyword) ? "comics?ordering=-popular&free_type=1" : "search/comic?q=" + Escape(keyword.Trim());
+        var result = await QueryAsync(Settings, $"{path}&limit={limit}&offset={offset}&platform=3", cancellationToken).ConfigureAwait(false);
         var comics = Required(result, "list", JsonValueKind.Array).EnumerateArray()
             .Select(c => new OnlineComic(Text(c, "path_word"), Text(c, "name"), Text(c, "cover"))).ToArray();
         return new(comics, comics.Length > 0 && (Number(result, "total", -1) is var total && total >= 0
@@ -43,7 +43,7 @@ public sealed class CopyMangaSource : JsonComicSource
     public override async Task<IReadOnlyList<OnlineChapter>> GetChaptersAsync(string comicId, CancellationToken cancellationToken)
     {
         var settings = Settings;
-        var detail = await QueryAsync(settings, $"comic2/{Escape(comicId)}?format=json", cancellationToken).ConfigureAwait(false);
+        var detail = await QueryAsync(settings, $"comic2/{Escape(comicId)}?format=json&platform=3", cancellationToken).ConfigureAwait(false);
         var groups = Required(detail, "groups", JsonValueKind.Object).EnumerateObject().ToArray();
         var chapters = new List<OnlineChapter>();
         foreach (var group in groups.OrderBy(g => g.Name == "default" ? 0 : 1))
@@ -57,7 +57,7 @@ public sealed class CopyMangaSource : JsonComicSource
             for (var offset = 0; ;)
             {
                 var result = await QueryAsync(settings,
-                    $"comic/{Escape(comicId)}/group/{Escape(groupId)}/chapters?limit=500&offset={offset}&_update=true&format=json",
+                    $"comic/{Escape(comicId)}/group/{Escape(groupId)}/chapters?limit=500&offset={offset}&_update=true&format=json&platform=3",
                     cancellationToken).ConfigureAwait(false);
                 var items = Required(result, "list", JsonValueKind.Array).EnumerateArray().ToArray();
                 var total = Number(result, "total", -1);
@@ -84,7 +84,7 @@ public sealed class CopyMangaSource : JsonComicSource
 
     public override async Task<IReadOnlyList<OnlinePage>> GetPagesAsync(string comicId, string chapterId, CancellationToken cancellationToken)
     {
-        var result = await QueryAsync(Settings, $"comic/{Escape(comicId)}/chapter/{Escape(chapterId)}?format=json", cancellationToken).ConfigureAwait(false);
+        var result = await QueryAsync(Settings, $"comic/{Escape(comicId)}/chapter/{Escape(chapterId)}?format=json&platform=3", cancellationToken).ConfigureAwait(false);
         var chapter = Required(result, "chapter", JsonValueKind.Object);
         var contents = Required(chapter, "contents", JsonValueKind.Array);
         var referer = new Uri(Website, $"comic/{Escape(comicId)}/chapter/{Escape(chapterId)}");

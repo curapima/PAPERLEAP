@@ -1,7 +1,9 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using PAPERLEAP.Domain;
+using PAPERLEAP.Online;
 using PAPERLEAP.Rendering;
+using PAPERLEAP.Rendering.Images;
 
 namespace PAPERLEAP.ViewModels;
 
@@ -12,6 +14,7 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
     private PageRenderService? _prefetchRenderer;
     private Task<PageRenderService?>? _prefetchRendererTask;
     private IPagedDocument? _document;
+    private OnlineReadingPrefetch? _onlinePrefetch;
     private CancellationTokenSource _renderCancellation = new();
     private CancellationTokenSource? _prefetchCancellation;
     private HashSet<int>? _prefetchPages;
@@ -179,6 +182,7 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
     }
 
     public bool HasDocument => _document is not null;
+    internal bool ReadingBackward { get; private set; }
 
     public void ReportStatus(string message) => StatusText = message;
 
@@ -236,6 +240,9 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
 
             _document = nextDocument;
             _renderer = nextRenderer;
+            _onlinePrefetch = nextDocument is OnlineComicDocument online
+                ? new OnlineReadingPrefetch(online, nextRenderer) : null;
+            ReadingBackward = false;
             _prefetchRenderer = null;
             _prefetchRendererTask = nextPrefetchRendererTask;
             PageCount = nextDocument.PageCount;
@@ -269,6 +276,7 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
         var next = SpreadPlanner.NextAnchor(CurrentPage, PageCount, ReaderMode, KeepCoverSingle);
         if (next != CurrentPage)
         {
+            ReadingBackward = false;
             CurrentPage = next;
             RebuildSpread();
         }
@@ -284,6 +292,7 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
         var previous = SpreadPlanner.PreviousAnchor(CurrentPage, ReaderMode, KeepCoverSingle);
         if (previous != CurrentPage)
         {
+            ReadingBackward = true;
             CurrentPage = previous;
             RebuildSpread();
         }
@@ -296,6 +305,7 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
             return;
         }
 
+        ReadingBackward = zeroBasedPage == int.MaxValue || zeroBasedPage < CurrentPage;
         CurrentPage = SpreadPlanner.Create(
             zeroBasedPage,
             PageCount,
@@ -411,6 +421,13 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
             pending.Add((currentIndex, RenderSlotAsync(localRenderer, pair.Key, request, cancellationToken)));
         }
 
+        // Start the next downloads as soon as visible work has priority, even during
+        // the preview pass or while the current page still has placeholder dimensions.
+        if (layoutSettings is not null && !cancellationToken.IsCancellationRequested)
+        {
+            _onlinePrefetch?.Update(CurrentPage, ReaderMode, KeepCoverSingle, ReadingBackward, layoutSettings);
+        }
+
         if (pending is not null)
         {
             try
@@ -442,7 +459,7 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
 
         stopwatch.Stop();
         UpdateRenderStatus(localRenderer, outcomes, stopwatch.Elapsed);
-        if (layoutSettings is not null && !geometryChanged)
+        if (layoutSettings is not null && !geometryChanged && _onlinePrefetch is null)
         {
             StartAdjacentPrefetch(localRenderer, outcomes, layoutSettings);
         }
@@ -497,6 +514,11 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
     {
         CancelPendingRenders(preserveVisiblePrefetch: true);
         return _renderCancellation.Token;
+    }
+
+    internal void SuspendOnlineReading()
+    {
+        if (_onlinePrefetch is not null) CancelPendingRenders();
     }
 
     public void Dispose()
@@ -597,6 +619,12 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
         RenderOutcome[] visibleOutcomes,
         PageLayoutSettings layoutSettings)
     {
+        if (_onlinePrefetch is not null)
+        {
+            _onlinePrefetch.Update(CurrentPage, ReaderMode, KeepCoverSingle, ReadingBackward, layoutSettings);
+            return;
+        }
+
         CancelPrefetch();
         if (_document is null || visibleOutcomes.Length == 0 || PageCount <= 1)
         {
@@ -620,7 +648,6 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
             }
         }
 
-        // Online backends respect daily image quotas and only prefetch the immediate next spread.
         // Local backends (images, CBZ, 7Z, PDF) prefetch up to 3 spreads ahead + 1 behind.
         var maxForwardSpreads = document.SupportsRenderCancellation ? 1 : 3;
         var anchor = CurrentPage;
@@ -759,6 +786,7 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
 
     private void CancelPendingRenders(bool preserveVisiblePrefetch = false)
     {
+        if (!preserveVisiblePrefetch) _onlinePrefetch?.Cancel();
         if (!preserveVisiblePrefetch || _prefetchPages is null ||
             !_prefetchPages.Overlaps(SpreadPlanner.Create(
                 CurrentPage, PageCount, ReaderMode, RightToLeft, KeepCoverSingle).VisualPages))

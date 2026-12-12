@@ -6,10 +6,10 @@ PAPERLEAP 通过 `IComicSource` 获取在线书目、章节和图片描述，由
 
 - `PAPERLEAP.Online`：版本 1 插件契约、DLL 发现、共享图片下载缓存。
 - `PAPERLEAP.Sources.Komiic`：独立编译的 `PAPERLEAP.Komiic.Source.dll`，同时提供原版 `KomiicSource`（`komiic`，`https://komiic.com/`）和中国区 `KomiicChinaSource`（`komiic-cn`，`https://komiic.cc/`）。两者都内置并可在漫画源下拉框选择，首次打开优先显示中国区。查询 `/api/query`、正文图片 `/api/image/{kid}` 和 Referer 均使用所选源的域名，封面保留接口返回的 CDN 地址。原有 `komiic` 书架及进度仍可使用；两个源的新记录按各自 ID 保存。
-- `PAPERLEAP.Images/OnlineComicDocument.cs`：章节按需渲染，JPEG/PNG/WebP 等解码采用 ImageSharp 3.1.12。依赖许可证见 [SixLabors Split License](https://github.com/SixLabors/ImageSharp/blob/v3.1.12/LICENSE)。
-- `PAPERLEAP.Sources.CopyManga`：独立 `PAPERLEAP.CopyManga.Source.dll`，源 ID `copymanga`。默认 API 为 `https://mapi.hotmangasd.com/api/v3/`，支持热门、搜索、全部目录分组及 500 条一页的目录续取，按源提供的章节序号排序，正文保留接口图片顺序。
+- `PAPERLEAP.Images/OnlineComicDocument.cs` 按需渲染章节。预取时先从图片头读取尺寸，解码使用 Windows WIC 和 SkiaSharp。
+- `PAPERLEAP.Sources.CopyManga`：独立 `PAPERLEAP.CopyManga.Source.dll`，源 ID `copymanga`。默认 API 为 `https://api.2024manga.com/api/v3/`，支持热门、搜索、全部目录分组及 500 条一页的目录续取，按源提供的章节序号排序，正文保留接口图片顺序。
 - `PAPERLEAP.Sources.Zaimanhua`：独立 `PAPERLEAP.Zaimanhua.Source.dll`，源 ID `zaimanhua`。默认 API 为 `https://m.zaimanhua.com/api/app/v1/`，分别适配热门 `comicList/totalNum` 和搜索 `list/total`，保留全部章节分组，按 `chapter_order` 排序。`canRead=false` 显示权限提示，不作为空白章节打开。
-- `PAPERLEAP.Sources.Web`：独立 `PAPERLEAP.Web.Source.dll`，包含包子漫画、漫画柜、MangaBZ、漫画人、DM5、CCC、MangaDex，以及尚不可用的漫画堆兼容入口。具体线路、限制与测试见 [新增图源说明](additional-sources.md)。
+- `PAPERLEAP.Sources.Web`：独立 `PAPERLEAP.Web.Source.dll`，包含包子漫画、GoDa 漫画、漫客栈、咚漫漫画、漫画柜、MangaBZ、漫画人、DM5、CCC、MangaDex、WeebCentral 与 Rawkuma（日文生肉）。具体线路、限制与测试见 [新增图源说明](additional-sources.md)。
 - `PAPERLEAP/Online`：搜索、分页、封面、章节分组、章节连续阅读。每个前台/预加载文档拥有独立状态，共用下载缓存实例。
 
 Komiic 提供游客阅读、邮箱密码登录及实时额度查询；拷贝和再漫画支持手动填写可选 Authorization 令牌。本地书架、跨启动进度、整章/分组离线下载和暂停续传已经实现，见 [在线书架设计](online-bookshelf.md) 与 [缓存与账号](online-cache.md)。访问原站不会把浏览器登录状态自动导入 PAPERLEAP，原站收藏同步尚未实现。
@@ -72,7 +72,11 @@ void Dispose();
 
 ## 下载与验证
 
-下载并发最多 4，封面任务最多 2；显式离线下载逐页进行。相同请求在缓存锁内检查，避免双文档重复下载。请求支持取消、25 秒超时和最多两次瞬态错误重试；402/403/429 不重试，429 按 Retry-After 冷却。单图片最多 32 MB，解码前限制原始像素数，渲染输出最多 3600 万像素。普通缓存原子写入并按最近访问时间淘汰，默认 1 GB；`offline` 子目录独立保留显式下载，`indexes` 子目录保存加密的章节/页面索引，从书架进入时优先使用本地数据。
+共享图片缓存最多并发下载 6 张，后台任务最多占 4 个名额。正文可见页直接申请下载，预取请求的启动间隔为 80 毫秒，封面和手动下载保留 350 毫秒间隔。显式离线下载仍逐页进行。后台先排队再按完整缓存键加锁，因此跳页可以越过尚未启动的预取，已在下载的同一张图可以复用。
+
+请求支持取消、25 秒超时和最多两次瞬态错误重试。402/403/429 不重试，429 按 Retry-After 冷却。单图片最多 32 MB，解码前限制原始像素数，渲染输出最多 3600 万像素。普通缓存原子写入并按最近访问时间淘汰，默认 1 GB。`offline` 子目录独立保留显式下载，`indexes` 子目录保存加密的章节和页面索引，从书架进入时优先使用本地数据。
+
+用 `dotnet run --project tests/PAPERLEAP.UiSmoke/PAPERLEAP.UiSmoke.csproj -c Release -- --reader` 验证连续阅读。测试在隔离目录中模拟单图 300 毫秒的延迟，封面停留 1.5 秒后每 320 毫秒前进一屏，检查动画开始前两页是否就绪，再检查回翻和跨章。截图保存在 `artifacts/online-library-qa/`。
 
 `OnlineSourceTests` 和 `OnlineImageTests` 使用模拟 HTTP 验证 GraphQL 变量、章节顺序、Referer、配额错误、插件加载、并发去重、取消恢复、缓存预算及 JPEG/WebP 渲染。真实网站验证应少量手动进行，不将外部站点可用性纳入常规单元测试。
 

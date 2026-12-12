@@ -5,6 +5,23 @@ namespace PAPERLEAP.Tests;
 public sealed class ByteBudgetLruCacheTests
 {
     [Fact]
+    public void LongReadingSession_LeavesSpaceForNextPrefetch()
+    {
+        var cache = new ByteBudgetLruCache<int, byte[]>(16, data => data.Length);
+        for (var page = 0; page < 30; page++)
+        {
+            cache.Set(page, new byte[4], CacheRetention.Normal);
+            Assert.True(cache.TryGet(page, out _, CacheRetention.Protected));
+        }
+
+        cache.Set(30, new byte[4], CacheRetention.Normal);
+        Assert.True(cache.ContainsKey(30));
+        Assert.True(cache.ContainsKey(29));
+        Assert.False(cache.ContainsKey(26));
+        Assert.Equal(16, cache.UsedBytes);
+    }
+
+    [Fact]
     public void LeastRecentlyUsedItem_IsEvictedAtBudget()
     {
         var cache = new ByteBudgetLruCache<string, byte[]>(10, value => value.Length);

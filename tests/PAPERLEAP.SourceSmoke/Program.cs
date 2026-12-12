@@ -1,13 +1,17 @@
 using System.Text.Json;
 using PAPERLEAP.Online;
+using PAPERLEAP.Sources.CopyManga;
+using PAPERLEAP.Sources.Komiic;
 using PAPERLEAP.Sources.Web;
+using PAPERLEAP.Sources.Zaimanhua;
 
 // Explicitly opt-in, real network requests. Never part of the deterministic test suite.
 var output = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../artifacts/source-qa"));
 Directory.CreateDirectory(output);
 var results = new List<object>();
 var failed = false;
-foreach (var source in WebSources.Create())
+IComicSource[] allSources = [new KomiicChinaSource(), new KomiicSource(), new CopyMangaSource(), new ZaimanhuaSource(), .. WebSources.Create()];
+foreach (var source in allSources)
 {
     using (source)
     {

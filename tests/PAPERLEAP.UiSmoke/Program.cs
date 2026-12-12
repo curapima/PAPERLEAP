@@ -11,10 +11,12 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using System.Xml.Linq;
 using PAPERLEAP;
+using PAPERLEAP.Domain;
 using PAPERLEAP.Library;
 using PAPERLEAP.Online;
 using PAPERLEAP.Sources.Komiic;
 using PAPERLEAP.Sources.Web;
+using PAPERLEAP.ViewModels;
 
 internal static class Program
 {
@@ -38,7 +40,7 @@ internal static class Program
         {
             try
             {
-                await RunAsync();
+                await RunAsync(args.Contains("--reader", StringComparer.Ordinal));
                 exit = 0;
                 Console.WriteLine(_komiicSearch
                     ? "PASS: Komiic UI search for 海贼王"
@@ -51,25 +53,34 @@ internal static class Program
         return exit;
     }
 
-    private static async Task RunAsync()
+    private static async Task RunAsync(bool readerTest)
     {
         var fakeSource = new FakeSource();
         IComicSource source = _komiicSearch ? new KomiicSource() : fakeSource;
         using var catalog = new SourceCatalog([source, .. WebSources.Create()], Path.Combine(Data, "plugins"));
+        var images = new ImageHandler(readerTest ? 300 : 0);
         using var cache = _komiicSearch
             ? new OnlineImageCache(Path.Combine(Data, "cache"))
-            : new OnlineImageCache(Path.Combine(Data, "cache"), new ImageHandler());
+            : new OnlineImageCache(Path.Combine(Data, "cache"), images);
         var shelf = new OnlineShelfStore(Path.Combine(Data, "shelf.json"));
         var window = new MainWindow { Width = 1240, Height = 860, WindowStartupLocation = WindowStartupLocation.CenterScreen };
         Set(window, "_onlineShelf", shelf);
         Set(window, "_sourceCatalog", catalog);
         Set(window, "_onlineCache", cache);
         Set(window, "_onlineContent", new OnlineContentStore(cache));
+        Set(window, "_preferencesStore", new UserPreferencesStore(Path.Combine(Data, "preferences.json")));
         Set(window, "_readingHistory", new ReadingHistoryStore(Path.Combine(Data, "local-history.json")));
         var service = Get<LibraryService>(window, "_libraryService");
         Set(service, "_settingsPath", Path.Combine(Data, "libraries.json"));
         window.Show();
         await Task.Delay(150);
+        if (readerTest)
+        {
+            await CheckReadingAsync(window, fakeSource, images);
+            window.Close();
+            await Task.Delay(150);
+            return;
+        }
         Invoke(window, "OnlineButton_Click", window, new RoutedEventArgs(Button.ClickEvent));
         await Wait(() => Get<OnlineLibraryView>(window, "_onlineBrowser") is not null, "browser mounted");
         var view = Get<OnlineLibraryView>(window, "_onlineBrowser");
@@ -91,7 +102,7 @@ internal static class Program
         Check(Application.Current.Windows.Count == 1, "no online dialog");
         Screenshot(window, "01-cover-library.png");
         var picker = Find<ComboBox>(view, "SourcePicker");
-        Check(picker.Items.Count == 9, "all eight additional source entries are available");
+        Check(picker.Items.Count == 1 + WebSources.Create().Count, "all additional source entries are available");
         picker.IsDropDownOpen = true;
         await Task.Delay(80);
         if (picker.Template.FindName("PART_Popup", picker) is System.Windows.Controls.Primitives.Popup { Child: FrameworkElement popup })
@@ -168,6 +179,48 @@ internal static class Program
         await Task.Delay(150);
     }
 
+    private static async Task CheckReadingAsync(MainWindow window, IComicSource source, ImageHandler images)
+    {
+        var reader = (ReaderViewModel)window.DataContext;
+        var chapters = await source.GetChaptersAsync("comic", default);
+        var pages = await source.GetPagesAsync("comic", chapters[0].Id, default);
+        var selection = new OnlineSelection(source, new OnlineComic("comic", "连读测试"), chapters, 0, pages);
+        await (Task)Invoke(window, "OpenOnlineSelectionAsync", selection, 0)!;
+        await Wait(() => reader.VisiblePages.All(p => p.Image is not null), "cover ready");
+        await Task.Delay(1500);
+        var hits = 0;
+        for (var turn = 0; turn < 8; turn++)
+        {
+            Invoke(window, "Navigate", true);
+            Check(reader.CurrentPage == turn * 2 + 1, "double page " + reader.PageLabel);
+            if (reader.VisiblePages.All(p => p.Image is not null)) hits++;
+            await Task.Delay(320);
+        }
+        Console.WriteLine($"300 ms/page, 320 ms/turn: {hits}/8 spreads ready before animation");
+        Screenshot(window, "06-online-reader.png");
+        Check(hits == 8, "all eight turns ready synchronously");
+        Invoke(window, "Navigate", false);
+        Check(reader.CurrentPage == 13 && reader.VisiblePages.All(p => p.Image is not null), "immediate reverse");
+        await Task.Delay(250);
+        Screenshot(window, "07-online-back.png");
+        Check(!images.Completed.Contains("/ch2/0"), "no distant chapter download");
+        for (var i = 0; i < 5; i++)
+        {
+            Invoke(window, "Navigate", true);
+            await Task.Delay(320);
+        }
+        Check(reader.CurrentPage == 23, "reached last spread");
+        await Wait(() => images.Completed.Contains("/ch2/0"), "next chapter cover fetched before switch");
+        Invoke(window, "Navigate", true);
+        await Wait(() => reader.CurrentPage == 0 && reader.DisplayTitle.Contains("02") &&
+            !Get<bool>(window, "_isSwitchingBook") && reader.VisiblePages.All(p => p.Image is not null), "next chapter");
+        Check(images.Completed.Count(path => path == "/ch2/0") == 1, "reused next chapter cover");
+        Invoke(window, "Navigate", false);
+        await Wait(() => reader.CurrentPage == 23 && reader.DisplayTitle.Contains("01") &&
+            !Get<bool>(window, "_isSwitchingBook") && reader.VisiblePages.All(p => p.Image is not null), "previous chapter end");
+        Screenshot(window, "08-previous-chapter.png");
+    }
+
     private static void Check(bool ok, string message) { if (!ok) throw new Exception(message); _checks++; Console.WriteLine("OK " + message); }
     private static async Task Wait(Func<bool> check, string message, TimeSpan? timeout = null)
     {
@@ -216,16 +269,20 @@ internal static class Program
         public async Task<IReadOnlyList<OnlineChapter>> GetChaptersAsync(string id, CancellationToken token)
         { await Task.Delay(30, token); return Enumerable.Range(1, 6).Select(i => new OnlineChapter("ch" + i, $"第 {i:00} 话 · 新的旅程", "chapter")).ToArray(); }
         public Task<IReadOnlyList<OnlinePage>> GetPagesAsync(string comic, string chapter, CancellationToken token)
-            => Task.FromResult<IReadOnlyList<OnlinePage>>(Enumerable.Range(0, 3).Select(i => new OnlinePage(i.ToString(), new Uri("https://example.test/page/" + i), 300, 420)).ToArray());
+            => Task.FromResult<IReadOnlyList<OnlinePage>>(Enumerable.Range(0, comic == "comic" ? 25 : 3)
+                .Select(i => new OnlinePage(i.ToString(), new Uri($"https://example.test/{chapter}/{i}"), 0, 0)).ToArray());
         public void Dispose() { }
     }
-    private sealed class ImageHandler : HttpMessageHandler
+    private sealed class ImageHandler(int delay) : HttpMessageHandler
     {
+        public System.Collections.Concurrent.ConcurrentQueue<string> Completed { get; } = new();
         private readonly byte[][] _images = Enumerable.Range(0, 6).Select(CreateImage).ToArray();
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var id = int.Parse(request.RequestUri!.Segments.Last());
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(_images[id % 6]) });
+            await Task.Delay(delay, cancellationToken);
+            Completed.Enqueue(request.RequestUri.AbsolutePath);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(_images[id % 6]) };
         }
         private static byte[] CreateImage(int index)
         {

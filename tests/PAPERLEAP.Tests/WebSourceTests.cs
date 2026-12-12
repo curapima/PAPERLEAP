@@ -25,13 +25,13 @@ public sealed class WebSourceTests
     }
 
     [Fact]
-    public void EightDistinctPluginsHavePublicConstructorsAndHttpsSettings()
+    public void TwelveDistinctPluginsHavePublicConstructorsAndHttpsSettings()
     {
         var sources = WebSources.Create();
         try
         {
-            Assert.Equal(8, sources.Count);
-            Assert.Equal(8, sources.Select(s => s.Id).Distinct().Count());
+            Assert.Equal(12, sources.Count);
+            Assert.Equal(12, sources.Select(s => s.Id).Distinct().Count());
             foreach (var source in sources)
             {
                 Assert.NotNull(source.GetType().GetConstructor(Type.EmptyTypes));
@@ -86,15 +86,16 @@ public sealed class WebSourceTests
         using var source = new BaoziSource(new HttpClient(new Handler(r =>
         {
             calls++;
-            if (r.RequestUri!.Host == "www.baozimh.com") return Redirect("https://www.twmanga.com/comic/chapter/book/0_1.html");
+            if (r.RequestUri!.Host == "cn.twmanga.com") return Redirect("https://cn.twbzmg.com/comic/chapter/book/0_1.html");
             Assert.False(r.Headers.Contains("Authorization"));
             return r.RequestUri.AbsolutePath.EndsWith("0_1.html")
-                ? Ok("<div class='comic-contain'><img data-src='https://img.test/1.jpg'><img src='https://img.test/2.jpg'></div><a href='0_1_2.html'>下一頁</a>")
+                ? Ok("<div class='comic-contain'><img data-src='https://s1.bzcdn.net/1.jpg'><img src='https://img.test/2.jpg'></div><a href='0_1_2.html'>下一頁</a>")
                 : Ok("<div class='comic-contain'><img src='https://img.test/2.jpg'><img src='https://img.test/3.jpg'></div><a href='0_2.html'>下一話</a>");
         })));
         source.Configure(source.Settings with { Authorization = "secret" });
         var pages = await source.GetPagesAsync("/comic/book", "/user/page_direct?comic_id=book", default);
         Assert.Equal(3, calls);
+        Assert.Equal("as-rsa1-usla.baozicdn.com", pages[0].Url.Host);
         Assert.Equal(new[] { "/1.jpg", "/2.jpg", "/3.jpg" }, pages.Select(p => p.Url.AbsolutePath));
         Assert.All(pages, p => Assert.False(p.Headers!.ContainsKey("Authorization")));
     }
@@ -156,12 +157,132 @@ public sealed class WebSourceTests
     }
 
     [Fact]
-    public async Task ManhuaduiSupportsAbsoluteAndConfiguredRelativeImages()
+    public async Task GodaDecodesObfuscatedImagesAndResolvesImageHost()
     {
-        using var source = new ManhuaduiSource(Client(r => r.RequestUri!.AbsolutePath.EndsWith("config.js")
-            ? "resHost:{domain:[\"https://images.test\"]}" : "var chapterImages = [\"one.jpg\",\"/two.jpg\"];var chapterPath='book/';"));
-        var pages = await source.GetPagesAsync("/book/", "/chapter/", default);
-        Assert.Equal(new[] { "https://images.test/book/one.jpg", "https://images.test/two.jpg" }, pages.Select(p => p.Url.AbsoluteUri));
+        static string EncodeGoda(string json)
+        {
+            const string std = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+            const string custom = "_-9876543210abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+            var b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(json)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+            var mapped = new char[b64.Length];
+            for (var i = 0; i < b64.Length; i++) mapped[i] = custom[std.IndexOf(b64[i])];
+            var zig = new char[mapped.Length];
+            for (var i = 0; i < mapped.Length; i += 7)
+            {
+                var len = Math.Min(7, mapped.Length - i);
+                var rev = ((i / 7) & 1) == 1;
+                for (var j = 0; j < len; j++) zig[i + j] = mapped[rev ? i + len - 1 - j : i + j];
+            }
+            var s = new string(zig);
+            var aLen = s.Length / 3;
+            var bLen = (s.Length - aLen) / 2;
+            var part3 = s[..aLen];
+            var part1 = s.Substring(aLen, bLen);
+            var part2 = s[(aLen + bLen)..];
+            return "J7r" + part1 + "kD" + part2 + "W4s" + part3 + "nQ";
+        }
+
+        var encoded = EncodeGoda("""[{"url":"/manga/book/1.webp"},{"url":"/manga/book/2.webp"}]""");
+        using var source = new GodaSource(Client(r =>
+        {
+            if (r.RequestUri!.AbsolutePath.EndsWith("/manga"))
+                return "<div class='pb-2'><a href='/manga/demo'><img src='https://img.test/cover.webp'><h3>演示作品</h3></a></div>";
+            if (r.RequestUri.AbsolutePath == "/manga/demo")
+                return "<div id='mangachapters' data-mid='42'></div>";
+            if (r.RequestUri.AbsolutePath.EndsWith("/manga/get"))
+                return """{"data":{"chapters":[{"id":"101","attributes":{"title":"第1话"}}]}}""";
+            return JsonSerializer.Serialize(new { code = 200, data = new { info = new { cover = "https://cdn.test/c.webp", images = new { images = encoded } } } });
+        }), "https://api.test/api/v2/");
+
+        var list = await source.SearchAsync("", 0, 10, default);
+        Assert.Equal("/manga/demo", Assert.Single(list.Comics).Id);
+        var chapters = await source.GetChaptersAsync("/manga/demo", default);
+        Assert.Equal("42@101", Assert.Single(chapters).Id);
+        var pages = await source.GetPagesAsync("/manga/demo", "42@101", default);
+        Assert.Equal(new[] { "https://c-nd3-1.6wm.top/manga/book/1.webp", "https://c-nd3-1.6wm.top/manga/book/2.webp" }, pages.Select(p => p.Url.AbsoluteUri));
+    }
+
+    [Fact]
+    public async Task MkzhanHandlesEmptySearchCode199AndLockedChapters()
+    {
+        using var source = new MkzhanSource(Client(r =>
+        {
+            if (r.RequestUri!.AbsolutePath.Contains("search/keyword"))
+                return """{"code":"199","message":"搜索结果为空"}""";
+            if (r.RequestUri.AbsolutePath.Contains("search/filter"))
+                return """{"code":"200","data":{"count":"1","list":[{"comic_id":"10","title":"妖神记","cover":"https://img.test/c.jpg"}]}}""";
+            if (r.RequestUri.AbsolutePath.Contains("chapter/v1"))
+                return """{"code":"200","data":[{"chapter_id":"1","title":"第1话","is_vip":"0"},{"chapter_id":"2","title":"第2话","is_vip":"1"}]}""";
+            return """{"code":"200","data":{"page":[{"page_id":"1","image":"https://img.test/p1.jpg"}]}}""";
+        }));
+
+        Assert.Empty((await source.SearchAsync("不存在", 0, 10, default)).Comics);
+        Assert.Equal("10", Assert.Single((await source.SearchAsync("", 0, 10, default)).Comics).Id);
+        var chapters = await source.GetChaptersAsync("10", default);
+        Assert.Equal("第1话", chapters[0].Title);
+        Assert.StartsWith("🔒", chapters[1].Title);
+        Assert.Equal("https://img.test/p1.jpg", Assert.Single(await source.GetPagesAsync("10", "1", default)).Url.AbsoluteUri);
+    }
+
+    [Fact]
+    public async Task DongmanmanhuaOrdersEpisodesAscendingAndExtractsDataUrl()
+    {
+        using var source = new DongmanmanhuaSource(Client(r =>
+        {
+            if (r.RequestUri!.AbsolutePath == "/top")
+                return "<ul><li><a href='//www.dongmanmanhua.cn/LOVE/demo/list?title_no=99'><img src='https://img.test/c.jpg'><p class='subj'>示例</p></a></li></ul>";
+            if (r.RequestUri.AbsolutePath == "/episodeList")
+                return "<li data-href='/LOVE/demo/ep2/viewer?title_no=99&amp;episode_no=2&amp;source=m'><p class='sub_title'><span class='ellipsis'>第2话</span></p></li>" +
+                       "<li data-href='/LOVE/demo/ep1/viewer?title_no=99&amp;episode_no=1&amp;source=m'><p class='sub_title'><span class='ellipsis'>第1话</span></p></li>";
+            return "<div id='_imageList'><img class='_images' src='https://cdn.test/bg_transparency.png' data-url='https://cdn.test/1.jpg'><img class='_images' src='https://cdn.test/bg_transparency.png'></div>";
+        }), "https://m.test/");
+
+        var comic = Assert.Single((await source.SearchAsync("", 0, 1, default)).Comics);
+        Assert.Equal("99", comic.Id);
+        var chapters = await source.GetChaptersAsync("99", default);
+        Assert.Equal(new[] { "第1话", "第2话" }, chapters.Select(c => c.Title));
+        var pages = await source.GetPagesAsync("99", chapters[0].Id, default);
+        Assert.Equal("https://cdn.test/1.jpg", Assert.Single(pages).Url.AbsoluteUri);
+    }
+
+    [Fact]
+    public async Task WeebCentralReversesChaptersAndParsesLongStripImages()
+    {
+        using var source = new WeebCentralSource(Client(r =>
+        {
+            if (r.RequestUri!.AbsolutePath == "/search/data")
+                return "<article class='bg-base-300'><a href='https://weebcentral.com/series/01ABC/Demo'><img src='https://img.test/c.webp' alt='Demo cover'></a><a class='link' href='https://weebcentral.com/series/01ABC/Demo'>Demo</a></article>";
+            if (r.RequestUri.AbsolutePath.EndsWith("/full-chapter-list"))
+                return "<a href='/chapters/CH2'><span class='grow'><span>Chapter 2</span></span></a><a href='/chapters/CH1'><span class='grow'><span>Chapter 1</span></span></a>";
+            return "<img src='/static/icon.svg'><img src='https://cdn.test/001.png'><img src='https://cdn.test/002.png'>";
+        }));
+
+        Assert.Equal("01ABC", Assert.Single((await source.SearchAsync("", 0, 10, default)).Comics).Id);
+        var chapters = await source.GetChaptersAsync("01ABC", default);
+        Assert.Equal(new[] { "CH1", "CH2" }, chapters.Select(c => c.Id));
+        var pages = await source.GetPagesAsync("01ABC", "CH1", default);
+        Assert.Equal(new[] { "https://cdn.test/001.png", "https://cdn.test/002.png" }, pages.Select(p => p.Url.AbsoluteUri));
+    }
+
+    [Fact]
+    public async Task RawkumaDecodesHtmlEntitiesAndReadsChapterImages()
+    {
+        using var source = new RawkumaSource(Client(r =>
+        {
+            if (r.RequestUri!.AbsolutePath.Contains("wp-json"))
+                return """[{"id":55,"title":{"rendered":"A &amp; B"},"_embedded":{"wp:featuredmedia":[{"source_url":"https://img.test/c.webp"}]}}]""";
+            if (r.RequestUri.AbsolutePath.Contains("admin-ajax.php"))
+                return "<div id='chapter-list'><div data-chapter-number='2'><a href='https://rawkuma.net/manga/ab/ch2/'><span>Chapter 2</span></a></div><div data-chapter-number='1'><a href='https://rawkuma.net/manga/ab/ch1/'><span>Chapter 1</span></a></div></div>";
+            return "<section data-image-data='1'><img src='https://cdn.rawkuma.com/1.webp'><img src='https://cdn.rawkuma.com/2.webp'></section>";
+        }));
+
+        var comic = Assert.Single((await source.SearchAsync("", 0, 10, default)).Comics);
+        Assert.Equal("A & B", comic.Title);
+        Assert.Equal("https://img.test/c.webp", comic.CoverUrl);
+        var chapters = await source.GetChaptersAsync("55", default);
+        Assert.Equal(new[] { "Chapter 1", "Chapter 2" }, chapters.Select(c => c.Title));
+        var pages = await source.GetPagesAsync("55", chapters[0].Id, default);
+        Assert.Equal(new[] { "https://cdn.rawkuma.com/1.webp", "https://cdn.rawkuma.com/2.webp" }, pages.Select(p => p.Url.AbsoluteUri));
     }
 
     [Fact]
@@ -190,7 +311,7 @@ public sealed class WebSourceTests
         using var source = new ManhuarenSource(Client(_ => "<html>App download only</html>"));
         var error = await Assert.ThrowsAsync<InvalidDataException>(() => source.SearchAsync("", 0, 2, default));
         Assert.Contains("结构已变化", error.Message);
-        using var guarded = new ManhuaduiSource(Client(_ => "<html><title>Just a moment...</title></html>"));
+        using var guarded = new GodaSource(Client(_ => "<html><title>Just a moment...</title></html>"));
         await Assert.ThrowsAsync<InvalidDataException>(() => guarded.SearchAsync("", 0, 2, default));
     }
 
@@ -219,9 +340,13 @@ public sealed class WebSourceTests
     [Fact]
     public async Task MangaDexSearchAndImageServerKeepResponseOrder()
     {
-        using var source = new MangaDexSource(Client(r => r.RequestUri!.AbsolutePath.Contains("at-home")
-            ? """{"baseUrl":"https://node.test","chapter":{"hash":"hash","data":["2.png","1.png"]}}"""
-            : """{"total":1,"data":[{"id":"book","attributes":{"title":{"en":"English","zh":"中文"}},"relationships":[{"type":"cover_art","attributes":{"fileName":"cover.jpg"}}]}]}"""));
+        using var source = new MangaDexSource(Client(r =>
+        {
+            Assert.StartsWith("PAPERLEAP/", r.Headers.UserAgent.ToString());
+            return r.RequestUri!.AbsolutePath.Contains("at-home")
+                ? """{"baseUrl":"https://node.test","chapter":{"hash":"hash","data":["2.png","1.png"]}}"""
+                : """{"total":1,"data":[{"id":"book","attributes":{"title":{"en":"English","zh":"中文"}},"relationships":[{"type":"cover_art","attributes":{"fileName":"cover.jpg"}}]}]}""";
+        }));
         var result = await source.SearchAsync("a&b", 0, 2, default);
         Assert.Equal("中文", Assert.Single(result.Comics).Title);
         Assert.False(result.HasMore);
