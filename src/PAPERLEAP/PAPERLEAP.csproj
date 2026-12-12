@@ -13,6 +13,8 @@
   <ItemGroup>
     <Resource Include="Assets\app.ico" />
     <Resource Include="Assets\app-icon.png" />
+    <EmbeddedResource Include="..\..\LICENSE;..\..\THIRD-PARTY-NOTICES.md" LogicalName="%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\..\licenses\**\*" LogicalName="licenses/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
   <ItemGroup>
     <Compile Remove="Domain\**\*.cs" />

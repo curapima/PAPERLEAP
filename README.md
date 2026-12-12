@@ -39,8 +39,8 @@ PAPERLEAP 是一款基于 .NET 8 与 WPF 的 Windows 漫画阅读器。用封面
 
 ## 下载与开始
 
-1. 在 [Releases](https://github.com/curapima/PAPERLEAP/releases/latest) 下载 **PAPERLEAP-win-x64.zip**。
-2. 解压整个压缩包，运行 **PAPERLEAP.exe**。
+1. 在 [Releases](https://github.com/curapima/PAPERLEAP/releases/latest) 下载 **PAPERLEAP.exe**。
+2. 运行 **PAPERLEAP.exe**。
 3. 点击「添加书库」选择漫画目录，或打开「在线书库」搜索作品。
 
 **系统要求：Windows 10 / 11，x64。** 发行包内置 .NET 运行时，无需额外安装。当前发行包尚未代码签名。
@@ -48,13 +48,7 @@ PAPERLEAP 是一款基于 .NET 8 与 WPF 的 Windows 漫画阅读器。用封面
 也可以直接拖入文件，或按 `Ctrl + O` 打开。支持 JPG / JPEG、PNG、BMP、GIF、TIFF，以及 PDF 和 ZIP / CBZ / 7Z 漫画包。
 
 <details>
-<summary>下载校验与旧版升级</summary>
-
-发布页提供 `SHA256SUMS.txt`。在 PowerShell 中运行下列命令，将结果与校验文件比较：
-
-```powershell
-Get-FileHash .\PAPERLEAP-win-x64.zip -Algorithm SHA256
-```
+<summary>旧版升级</summary>
 
 PAPERLEAP 原名 ComicAgain。首次启动会从 `%LOCALAPPDATA%\ComicAgain` 导入书库、进度、在线书架及兼容缓存到 `%LOCALAPPDATA%\PAPERLEAP`，保留原始数据且不覆盖新目录已有文件。第三方源插件需要重新编译并安装。详情见[使用指南](docs/user-guide.md)。
 
@@ -104,7 +98,7 @@ dotnet run --project src/PAPERLEAP/PAPERLEAP.csproj
 .\package.ps1
 ```
 
-脚本执行 Release 测试后生成自包含 Windows x64 包，固定交付路径为 `artifacts/latest/PAPERLEAP.exe`；同时输出 `artifacts/PAPERLEAP-win-x64.zip` 和 `artifacts/SHA256SUMS.txt`。
+脚本执行 Release 测试后生成自包含 Windows x64 可执行文件，固定交付路径为 `artifacts/latest/PAPERLEAP.exe`。
 
 | 文档 | 内容 |
 | :--- | :--- |

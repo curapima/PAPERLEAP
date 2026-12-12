@@ -6,9 +6,7 @@
 
 ## 下载
 
-前往 [GitHub Releases](https://github.com/curapima/PAPERLEAP/releases/latest) 下载 `PAPERLEAP-win-x64.zip`，解压后运行 `PAPERLEAP.exe`。适用于 Windows 10/11 x64，已内置 .NET 运行时，无需另行安装。发行包暂未进行代码签名。
-
-校验文件为 `SHA256SUMS.txt`，可用 `Get-FileHash .\PAPERLEAP-win-x64.zip -Algorithm SHA256` 核对。
+前往 [GitHub Releases](https://github.com/curapima/PAPERLEAP/releases/latest) 下载并运行 `PAPERLEAP.exe`。适用于 Windows 10/11 x64，已内置 .NET 运行时，无需另行安装。发行包暂未进行代码签名。
 
 ## 从旧版升级
 
@@ -138,7 +136,7 @@ dotnet build -c Release
 
 正式打包不要手动执行上面的 `build` 命令，统一执行 `.\package.ps1`。
 
-打包脚本同时生成 `artifacts/PAPERLEAP-win-x64.zip` 和 `artifacts/SHA256SUMS.txt`，供发布到 GitHub Release。
+GitHub Release 只上传 `artifacts/latest/PAPERLEAP.exe`。软件许可证和第三方声明随可执行文件分发。
 
 ## 开源与贡献
 
