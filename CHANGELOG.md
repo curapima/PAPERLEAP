@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0 — 2026-12-19
+
+- Add optional SPANV2 2× denoising with local DirectML inference for monochrome comics. Press I to compare with the original.
+- Add lightweight monochrome sharpening (E), remember the selected mode, and cache enhanced pages separately for PDF, local and online reading.
+- Refresh the library backdrop with a vinyl texture.
+
 ## 0.4.0 — 2026-12-12
 
 - Add a paper-textured halftone backdrop to the library. It uses loaded covers and responds to mouse, keyboard, and controller selection.

@@ -6,6 +6,7 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using PAPERLEAP.Domain;
+using PAPERLEAP.ViewModels;
 using PAPERLEAP.Rendering.Images;
 
 namespace PAPERLEAP;
@@ -64,6 +65,8 @@ public partial class MainWindow
         {
             _viewModel.RightToLeft = sanitized.RightToLeft;
             _viewModel.KeepCoverSingle = sanitized.KeepCoverSingle;
+            _viewModel.Enhancement = sanitized.AiDenoise ? ImageEnhancement.AiDenoise
+                : sanitized.EnhanceMonochrome ? ImageEnhancement.Monochrome : ImageEnhancement.Original;
             _viewModel.ReaderMode = sanitized.ReaderMode;
             _viewModel.FitMode = sanitized.FitMode;
             SinglePageOption.IsChecked = sanitized.ReaderMode == ReaderMode.SinglePage;
@@ -133,6 +136,8 @@ public partial class MainWindow
             FitMode = _viewModel.FitMode,
             RightToLeft = _viewModel.RightToLeft,
             KeepCoverSingle = _viewModel.KeepCoverSingle,
+            EnhanceMonochrome = _viewModel.EnhanceMonochrome,
+            AiDenoise = _viewModel.Enhancement == ImageEnhancement.AiDenoise,
             ReaderTheme = _viewModel.Theme,
             WindowWidth = bounds.Width >= MinWidth ? bounds.Width : current.WindowWidth,
             WindowHeight = bounds.Height >= MinHeight ? bounds.Height : current.WindowHeight,

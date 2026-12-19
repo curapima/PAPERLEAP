@@ -78,7 +78,14 @@ public sealed class PdfiumDocument : IPagedDocument
 
         // The scheduler owns the background worker. Keeping this method synchronous avoids
         // creating a blocked ThreadPool work item for every request waiting on the document lock.
-        return Task.FromResult(RenderCore(request, cancellationToken));
+        var page = RenderCore(request, cancellationToken);
+        if (request.EnhanceMonochrome)
+        {
+            // Only touch the private output buffer, after releasing PDFium's global lock.
+            MonochromeEnhancer.Apply(page.Pixels, page.Width, page.Height, page.Stride, false, cancellationToken);
+        }
+
+        return Task.FromResult(page);
     }
 
     public PageSize GetPageSize(int pageIndex)
@@ -209,7 +216,7 @@ public sealed class PdfiumDocument : IPagedDocument
                     : MaxVirtualPageDimension;
                 var fullWidth = Math.Clamp(request.TargetPixelWidth, 128, maxVirtualWidth);
                 var fullHeight = Math.Clamp(
-                    (int)Math.Ceiling(fullWidth * pageSize.Height / Math.Max(pageSize.Width, 1)),
+                    request.ResolvePixelHeight((int)Math.Ceiling(fullWidth * pageSize.Height / Math.Max(pageSize.Width, 1))),
                     1,
                     MaxVirtualPageDimension);
 

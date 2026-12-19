@@ -7,6 +7,8 @@ using PAPERLEAP.Rendering.Images;
 
 namespace PAPERLEAP.ViewModels;
 
+public enum ImageEnhancement { Original, Monochrome, AiDenoise }
+
 public sealed class ReaderViewModel : ObservableObject, IDisposable
 {
     private readonly SemaphoreSlim _loadGate = new(1, 1);
@@ -25,6 +27,7 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
     private ReaderTheme _theme = ReaderTheme.Light;
     private bool _rightToLeft = true;
     private bool _keepCoverSingle = true;
+    private ImageEnhancement _enhancement;
     private int _currentPage;
     private int _pageCount;
     private double _zoom = 1;
@@ -52,6 +55,24 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
     {
         get => _fitMode;
         set => SetProperty(ref _fitMode, value);
+    }
+
+    public bool EnhanceMonochrome
+    {
+        get => Enhancement == ImageEnhancement.Monochrome;
+        set => Enhancement = value ? ImageEnhancement.Monochrome : ImageEnhancement.Original;
+    }
+
+    public ImageEnhancement Enhancement
+    {
+        get => _enhancement;
+        set
+        {
+            if (SetProperty(ref _enhancement, value))
+            {
+                RaisePropertyChanged(nameof(EnhanceMonochrome));
+            }
+        }
     }
 
     public ReaderTheme Theme
@@ -206,7 +227,7 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
             var workerCount = nextDocument.SupportsConcurrentRendering
                 ? Math.Clamp(Environment.ProcessorCount / 2, 2, 10)
                 : 1;
-            var nextRenderer = new PageRenderService(nextDocument, workerCount: workerCount);
+            var nextRenderer = new PageRenderService(nextDocument, workerCount: workerCount, aiProcessor: SpanDenoiser.Apply);
 
             // Only open an isolated prefetch handle for single-threaded backends that actually
             // benefit from a second handle, and do it lazily in the background so book opening
@@ -221,7 +242,7 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
                         var prefetchDocument = documentFactory();
                         return new PageRenderService(
                             prefetchDocument,
-                            cacheBudgetBytes: 96L * 1024 * 1024);
+                            cacheBudgetBytes: 96L * 1024 * 1024, aiProcessor: SpanDenoiser.Apply);
                     }
                     catch
                     {
@@ -336,10 +357,8 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
 
         foreach (var pair in pixelWidths)
         {
-            var request = RenderRequest.FullPage(
-                pair.Key.PageIndex,
-                pair.Value,
-                RenderPriority.Immediate);
+            var request = RenderRequest.ForReader(pair.Key.PageIndex, pair.Value,
+                pair.Key.DisplayHeight, layoutSettings, RenderPriority.Immediate);
 
             if (localRenderer.TryGetCached(request, out var outcome, recordMiss: false)
                 && outcome is not null
@@ -397,10 +416,8 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
         {
             var currentIndex = slotIndex++;
             pair.Key.LoadError = null;
-            var request = RenderRequest.FullPage(
-                pair.Key.PageIndex,
-                pair.Value,
-                RenderPriority.Immediate);
+            var request = RenderRequest.ForReader(pair.Key.PageIndex, pair.Value,
+                pair.Key.DisplayHeight, layoutSettings, RenderPriority.Immediate);
 
             // Fast synchronous hit path avoids Task / state-machine allocation completely.
             if (localRenderer.TryGetCached(request, out var cachedOutcome, recordMiss: false)
@@ -729,7 +746,8 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
                     for (var i = 0; i < spreadPages.Length; i++)
                     {
                         if (visibleSet.Contains(spreadPages[i])) continue;
-                        var req = RenderRequest.FullPage(spreadPages[i], layout[i].PixelWidth, priority);
+                        var req = RenderRequest.ForReader(spreadPages[i], layout[i].PixelWidth,
+                            layout[i].Height, layoutSettings, priority);
                         if (!foregroundRenderer.IsCached(req))
                         {
                             requests.Add(req);

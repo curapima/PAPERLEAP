@@ -22,12 +22,14 @@ public sealed class InteractionExperienceTests
         try
         {
             var store = new UserPreferencesStore(path);
+            Assert.False(store.Current.EnhanceMonochrome);
             store.Update(_ => new UserPreferences
             {
                 ReaderMode = ReaderMode.SinglePage,
                 FitMode = FitMode.FitWidth,
                 RightToLeft = false,
                 KeepCoverSingle = false,
+                EnhanceMonochrome = true,
                 ReaderTheme = ReaderTheme.Dark,
                 ChapterDescending = true,
                 WindowWidth = 1440,
@@ -43,6 +45,7 @@ public sealed class InteractionExperienceTests
             Assert.Equal(FitMode.FitWidth, reloaded.Current.FitMode);
             Assert.False(reloaded.Current.RightToLeft);
             Assert.False(reloaded.Current.KeepCoverSingle);
+            Assert.True(reloaded.Current.EnhanceMonochrome);
             Assert.Equal(ReaderTheme.Dark, reloaded.Current.ReaderTheme);
             Assert.True(reloaded.Current.ChapterDescending);
             Assert.Equal(1440, reloaded.Current.WindowWidth);
@@ -196,6 +199,26 @@ public sealed class InteractionExperienceTests
                 Assert.False(reader.KeepCoverSingle);
                 PressKey(Key.C);
                 Assert.True(reader.KeepCoverSingle);
+
+                var cover = reader.VisiblePages.Single();
+                PressKey(Key.E);
+                Assert.True(reader.EnhanceMonochrome);
+                Assert.Same(cover, reader.VisiblePages.Single());
+                PressKey(Key.E);
+                Assert.False(reader.EnhanceMonochrome);
+                PressKey(Key.I);
+                Assert.Equal(ImageEnhancement.AiDenoise, reader.Enhancement);
+                Assert.False(reader.EnhanceMonochrome);
+                Assert.Same(cover, reader.VisiblePages.Single());
+                PressKey(Key.I);
+                Assert.Equal(ImageEnhancement.Original, reader.Enhancement);
+                var enhancement = (ComboBox)window.FindName("EnhancementCombo");
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Loaded);
+                Assert.Equal(0, enhancement.SelectedIndex);
+                enhancement.SelectedIndex = 2;
+                Assert.Equal(ImageEnhancement.AiDenoise, reader.Enhancement);
+                enhancement.SelectedIndex = 0;
+                Assert.Equal(ImageEnhancement.Original, reader.Enhancement);
 
                 // Zoom in + 0 resets zoom to 100%
                 PressKey(Key.OemPlus);

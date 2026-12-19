@@ -3,12 +3,17 @@ namespace PAPERLEAP.Domain;
 // The visible spread and speculative spreads must use the same geometry, before
 // render-width bucketing. Deriving height from a bucketed bitmap causes cache misses.
 public sealed record PageLayoutSettings(
-    double AvailableWidth, double AvailableHeight, FitMode FitMode, double Zoom, double DpiScale)
+    double AvailableWidth, double AvailableHeight, FitMode FitMode, double Zoom, double DpiScale,
+    bool IsFullScreen = false, bool EnhanceMonochrome = false, bool AiDenoise = false)
 {
+    public int GetPixelWidth(double displayWidth) => EnhanceMonochrome || AiDenoise
+        ? (int)Math.Round(displayWidth * DpiScale)
+        : (int)Math.Ceiling(displayWidth * DpiScale);
+
     public PageLayoutSize[] Calculate(IReadOnlyList<PageSize> pages, int? maximumRenderWidth = null)
     {
         if (pages.Count == 0) return [];
-        var gap = pages.Count > 1 ? 24d : 0;
+        var gap = !IsFullScreen && pages.Count > 1 ? 24d : 0;
         var fittedHeight = (AvailableWidth - gap) / pages.Sum(page => page.AspectRatio);
         var baseHeight = FitMode switch
         {
@@ -19,8 +24,17 @@ public sealed record PageLayoutSettings(
         var height = Math.Max(128, baseHeight * Zoom);
         return pages.Select(page =>
         {
-            var width = Math.Max(128, height * page.AspectRatio);
-            var pixels = (int)Math.Ceiling(width * DpiScale);
+            var width = height * page.AspectRatio;
+            // WPF rounds each page separately. Two rounded-up widths can trigger scrollbars.
+            if (IsFullScreen && FitMode == FitMode.FitPage && Zoom <= 1)
+            {
+                width = Math.Floor(width * DpiScale + 1e-6) / DpiScale;
+            }
+            else
+            {
+                width = Math.Max(128, width);
+            }
+            var pixels = GetPixelWidth(width);
             return new PageLayoutSize(width, height,
                 maximumRenderWidth is { } maximum ? Math.Min(pixels, maximum) : pixels);
         }).ToArray();

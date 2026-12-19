@@ -9,6 +9,8 @@ public sealed record UserPreferences
     public FitMode FitMode { get; init; } = FitMode.FitPage;
     public bool RightToLeft { get; init; } = true;
     public bool KeepCoverSingle { get; init; } = true;
+    public bool EnhanceMonochrome { get; init; }
+    public bool AiDenoise { get; init; }
     public ReaderTheme ReaderTheme { get; init; } = ReaderTheme.Light;
     public bool ChapterDescending { get; init; }
     public double? WindowWidth { get; init; }

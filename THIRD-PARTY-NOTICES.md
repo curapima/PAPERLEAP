@@ -9,6 +9,9 @@ PAPERLEAP source code is licensed under MIT. Bundled dependencies retain their o
 | SharpCompress | 0.50.4 | MIT and additional notices in `licenses/SharpCompress.txt` |
 | SkiaSharp | 3.119.4 | MIT (SkiaSharp) and BSD-3-Clause (Google Skia); `licenses/SkiaSharp.txt` |
 | AngleSharp | 1.8.1 | MIT; `licenses/AngleSharp.txt` |
+| SPANV2_ESR_C2, [NTIRE 2026 Team 22](https://github.com/Amazingren/NTIRE2026_ESR/blob/main/model_zoo/team22_spanv2_c2.pth) | Converted to FP16 ONNX with grayscale filtering and 2x output | Repository license in `licenses/NTIRE2026_ESR.txt` |
+| Microsoft.ML.OnnxRuntime.DirectML | 1.24.4 | `licenses/ONNXRuntime.txt` and `licenses/ONNXRuntime-Notices.txt` |
+| Microsoft.AI.DirectML | 1.15.4 | `licenses/DirectML.txt` and `licenses/DirectML-Notices.txt` |
 | .NET runtime / Windows Desktop runtime | 8.0.1 | MIT and third-party notices in `licenses/dotnet/` |
 
 Sources: [PDFiumCore](https://github.com/Dtronix/PDFiumCore), [PDFium binary distribution](https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium/7999), [SharpCompress](https://github.com/adamhathcock/sharpcompress), [SkiaSharp](https://github.com/mono/SkiaSharp), [.NET](https://github.com/dotnet/runtime), [WPF](https://github.com/dotnet/wpf).

@@ -116,7 +116,38 @@ public sealed class PdfiumSmokeTests
         }
     }
 
-    private static byte[] CreateMinimalPdf()
+    [Fact]
+    public async Task EnhancedPdf_AlignsBothAxesToTheDisplayAndPreservesOriginalAndThumbnail()
+    {
+        using var folder = new TestFolder();
+        var path = Path.Combine(folder.Path, "soft.pdf");
+        var ramp = "0.08 0.14 0.35 0.65 0.86".Split(' ');
+        var content = string.Join("\n", ramp.Select((level, i) =>
+            $"{level} g {94 + i} 0 1 300 re f"));
+        await File.WriteAllBytesAsync(path, CreateMinimalPdf(content));
+        using var document = PdfiumDocument.Open(path);
+        var original = RenderRequest.FullPage(0, 200);
+        var enhanced = original with { Flags = original.Flags | RenderFlags.EnhanceMonochrome };
+        var plain = await document.RenderAsync(original, default);
+        var filtered = await document.RenderAsync(enhanced, default);
+        Assert.False(plain.Pixels.SequenceEqual(filtered.Pixels));
+        var thumbnail = await document.RenderAsync(enhanced with { Purpose = RenderPurpose.Thumbnail }, default);
+        Assert.Equal(plain.Pixels, thumbnail.Pixels);
+
+        await using var renderer = new PageRenderService(document);
+        var aligned = enhanced with { TargetPixelHeight = 299 };
+        var page = (await renderer.GetAsync(aligned, default)).Page;
+        Assert.Equal(200, page.Width);
+        Assert.Equal(299, page.Height);
+        Assert.False(renderer.IsCached(aligned with { TargetPixelHeight = 300 }));
+        Assert.False(renderer.IsCached(original));
+        var preview = await renderer.GetAsync(aligned with { TargetPixelHeight = 1000 }, default);
+        Assert.Equal(300, preview.Page.Height);
+        var standard = await renderer.GetAsync(original, default);
+        Assert.Equal(256, standard.Page.Width);
+    }
+
+    private static byte[] CreateMinimalPdf(string content = "BT /F1 24 Tf 35 150 Td (PAPERLEAP) Tj ET")
     {
         var objects = new[]
         {
@@ -124,7 +155,7 @@ public sealed class PdfiumSmokeTests
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-            "<< /Length 41 >>\nstream\nBT /F1 24 Tf 35 150 Td (PAPERLEAP) Tj ET\nendstream"
+            $"<< /Length {content.Length + 1} >>\nstream\n{content}\nendstream"
         };
 
         using var stream = new MemoryStream();

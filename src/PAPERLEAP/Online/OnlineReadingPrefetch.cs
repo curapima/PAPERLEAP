@@ -107,9 +107,10 @@ internal sealed class OnlineReadingPrefetch(OnlineComicDocument document, PageRe
                 if (!await _ready.ConfigureAwait(false) || token.IsCancellationRequested ||
                     !ReferenceEquals(layout, _layout)) return;
                 var sizes = Pages.Select(i => renderer.Snapshot.Pages[i].Size).ToArray();
-                var widths = layout.Calculate(sizes);
+                var sizesOnScreen = layout.Calculate(sizes);
                 await Task.WhenAll(Pages.Select((page, i) => renderer.GetAsync(
-                    RenderRequest.FullPage(page, widths[i].PixelWidth, RenderPriority.Prefetch), token)))
+                    RenderRequest.ForReader(page, sizesOnScreen[i].PixelWidth, sizesOnScreen[i].Height,
+                        layout, RenderPriority.Prefetch), token)))
                     .ConfigureAwait(false);
             }
             catch (Exception)

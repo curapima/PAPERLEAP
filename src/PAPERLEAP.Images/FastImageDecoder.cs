@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -133,7 +134,37 @@ internal static class FastImageDecoder
         }
 
         cancellationToken.ThrowIfCancellationRequested();
+        if (request.EnhanceMonochrome && (long)outputWidth * outputHeight <= MonochromeEnhancer.MaxPixels)
+        {
+            result = EnhanceWicBitmap(result, cancellationToken);
+        }
+
         return WrapFrozenBitmap(result, outputWidth, outputHeight);
+    }
+
+    private static BitmapSource EnhanceWicBitmap(BitmapSource source, CancellationToken cancellationToken)
+    {
+        var gray8 = source.Format == PixelFormats.Gray8;
+        var bitmap = gray8 || source.Format == PixelFormats.Bgra32
+            ? source
+            : new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
+        var width = bitmap.PixelWidth;
+        var height = bitmap.PixelHeight;
+        var stride = width * (gray8 ? 1 : 4);
+        var pixels = ArrayPool<byte>.Shared.Rent(checked(stride * height));
+        try
+        {
+            bitmap.CopyPixels(pixels, stride, 0);
+            if (!MonochromeEnhancer.Apply(pixels, width, height, stride, gray8, cancellationToken)) return source;
+
+            var result = BitmapSource.Create(width, height, source.DpiX, source.DpiY, bitmap.Format, null, pixels, stride);
+            result.Freeze();
+            return result;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(pixels);
+        }
     }
 
     public static RenderedPage DecodeOnlineBytes(
@@ -210,7 +241,8 @@ internal static class FastImageDecoder
                 (int)Math.Ceiling(Math.Clamp(request.TargetPixelWidth, 128, MaxVirtualPageDimension) * region.Width),
                 1,
                 MaxFullPageDimension);
-            var targetHeight = Math.Max(1, (int)Math.Ceiling(targetWidth * (double)cropHeight / cropWidth));
+            var targetHeight = Math.Max(1, request.ResolvePixelHeight(
+                (int)Math.Ceiling(targetWidth * (double)cropHeight / cropWidth)));
             if ((long)targetWidth * targetHeight > MaxRenderPixels)
             {
                 var scale = Math.Sqrt(MaxRenderPixels / (double)((long)targetWidth * targetHeight));
@@ -259,7 +291,7 @@ internal static class FastImageDecoder
 
                 if (sourceForScale.Width == targetWidth && sourceForScale.Height == targetHeight)
                 {
-                    return WrapSkiaBitmap(sourceForScale, targetWidth, targetHeight);
+                    return WrapSkiaBitmap(sourceForScale, request, cancellationToken);
                 }
 
                 var targetInfo = new SKImageInfo(targetWidth, targetHeight, SKColorType.Bgra8888, SKAlphaType.Unpremul);
@@ -273,7 +305,7 @@ internal static class FastImageDecoder
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
-                return WrapSkiaBitmap(resized, targetWidth, targetHeight);
+                return WrapSkiaBitmap(resized, request, cancellationToken);
             }
             finally
             {
@@ -293,7 +325,7 @@ internal static class FastImageDecoder
         var maxVirtualWidth = request.Region.IsFull ? MaxFullPageDimension : MaxVirtualPageDimension;
         var fullWidth = Math.Clamp(request.TargetPixelWidth, 128, maxVirtualWidth);
         var fullHeight = Math.Clamp(
-            (int)Math.Ceiling(fullWidth * pageSize.Height / Math.Max(pageSize.Width, 1)),
+            request.ResolvePixelHeight((int)Math.Ceiling(fullWidth * pageSize.Height / Math.Max(pageSize.Width, 1))),
             1,
             MaxVirtualPageDimension);
         var outputWidth = Math.Max(1, (int)Math.Ceiling(fullWidth * request.Region.Width));
@@ -319,8 +351,15 @@ internal static class FastImageDecoder
         return (fullWidth, fullHeight, outputWidth, outputHeight);
     }
 
-    private static RenderedPage WrapSkiaBitmap(SKBitmap bitmap, int width, int height)
+    private static RenderedPage WrapSkiaBitmap(SKBitmap bitmap, RenderRequest request, CancellationToken cancellationToken)
     {
+        var width = bitmap.Width;
+        var height = bitmap.Height;
+        if (request.EnhanceMonochrome)
+        {
+            MonochromeEnhancer.Apply(bitmap.GetPixelSpan(), width, height, bitmap.RowBytes, false, cancellationToken);
+        }
+
         var stride = checked(width * 4);
         var byteCount = checked(stride * height);
         var wpfBitmap = BitmapSource.Create(

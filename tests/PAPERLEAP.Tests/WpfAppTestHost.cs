@@ -49,8 +49,11 @@ internal static class WpfAppTestHost
             {
                 var dispatcher = Dispatcher.CurrentDispatcher;
                 SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
-                var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                var app = new App();
                 app.InitializeComponent();
+                // App.xaml sets OnMainWindowClose. Closing the first test window must
+                // not tear down the shared application while later UI tests are running.
+                app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
                 ready.TrySetResult(dispatcher);
                 Dispatcher.Run();
             }

@@ -3,6 +3,7 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
+    <Microsoft_AI_DirectML_SkipDebugLayerCopy>true</Microsoft_AI_DirectML_SkipDebugLayerCopy>
     <PlatformTarget>x64</PlatformTarget>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <AssemblyName>PAPERLEAP</AssemblyName>
@@ -12,6 +13,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="Assets\app.ico" />
+    <EmbeddedResource Include="Assets\spanv2-denoise.onnx" LogicalName="spanv2-denoise.onnx" />
     <Resource Include="Assets\app-icon.png" />
     <EmbeddedResource Include="..\..\LICENSE;..\..\THIRD-PARTY-NOTICES.md" LogicalName="%(Filename)%(Extension)" />
     <EmbeddedResource Include="..\..\licenses\**\*" LogicalName="licenses/%(RecursiveDir)%(Filename)%(Extension)" />
@@ -21,6 +23,7 @@
     <Compile Remove="Rendering\ByteBudgetLruCache.cs" />
     <Compile Remove="Rendering\DocumentSnapshot.cs" />
     <Compile Remove="Rendering\IPagedDocument.cs" />
+    <Compile Remove="Rendering\MonochromeEnhancer.cs" />
     <Compile Remove="Rendering\PageRenderService.cs" />
     <Compile Remove="Rendering\RenderedPage.cs" />
     <Compile Remove="Rendering\RenderRequest.cs" />
@@ -34,5 +37,8 @@
     <ProjectReference Include="..\PAPERLEAP.Sources.Web\PAPERLEAP.Sources.Web.csproj" />
     <ProjectReference Include="..\PAPERLEAP.Images\PAPERLEAP.Images.csproj" />
     <ProjectReference Include="..\PAPERLEAP.Pdfium\PAPERLEAP.Pdfium.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.24.4" />
   </ItemGroup>
 </Project>

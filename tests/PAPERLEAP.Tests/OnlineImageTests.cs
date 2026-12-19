@@ -43,8 +43,10 @@ public sealed class OnlineImageTests
         Assert.Equal(new[] { "/0", "/1", "/2", "/3", "/4", "/5" }, calls.Order());
     }
 
-    [Fact]
-    public Task MovingWindow_UsesNaturalSizesAndPreservesOverlappingTransfers() =>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task MovingWindow_UsesNaturalSizesAndPreservesOverlappingTransfers(bool enhance) =>
         ReaderResponsivenessTests.RunOnDispatcherAsync(async () =>
     {
         using var folder = new TestFolder();
@@ -63,7 +65,7 @@ public sealed class OnlineImageTests
         var pages = Enumerable.Range(0, 15).Select(i => Page(i.ToString()) with { Width = 0, Height = 0 }).ToArray();
         var doc = new OnlineComicDocument("test", "book", "chapter", pages, cache);
         await reader.OpenAsync(() => doc, "test");
-        var settings = new PageLayoutSettings(1000, 700, FitMode.FitPage, 1, 1.25);
+        var settings = new PageLayoutSettings(1000, 700, FitMode.FitPage, 1, 1.25, EnhanceMonochrome: enhance);
         var renderer = (PageRenderService)typeof(ReaderViewModel).GetField("_renderer",
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(reader)!;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -86,6 +88,7 @@ public sealed class OnlineImageTests
         Dictionary<PageSlotViewModel, int> Widths()
         {
             var sizes = settings.Calculate(reader.VisiblePages.Select(slot => slot.PageSize).ToArray());
+            for (var i = 0; i < sizes.Length; i++) reader.VisiblePages[i].DisplayHeight = sizes[i].Height;
             return reader.VisiblePages.Select((slot, i) => (slot, sizes[i].PixelWidth))
                 .ToDictionary(pair => pair.slot, pair => pair.PixelWidth);
         }
@@ -93,8 +96,10 @@ public sealed class OnlineImageTests
         async Task WaitForSpread(int first)
         {
             var sizes = settings.Calculate([new PageSize(120, 60), new PageSize(60, 120)]);
-            while (!renderer.IsCached(RenderRequest.FullPage(first, sizes[0].PixelWidth)) ||
-                   !renderer.IsCached(RenderRequest.FullPage(first + 1, sizes[1].PixelWidth)))
+            while (!renderer.IsCached(RenderRequest.ForReader(first, sizes[0].PixelWidth,
+                       sizes[0].Height, settings, RenderPriority.Immediate)) ||
+                   !renderer.IsCached(RenderRequest.ForReader(first + 1, sizes[1].PixelWidth,
+                       sizes[1].Height, settings, RenderPriority.Immediate)))
                 await Task.Delay(5, timeout.Token);
         }
     });
@@ -341,6 +346,51 @@ public sealed class OnlineImageTests
         await cache.GetAsync("test", Page("a"), default);
         await cache.GetAsync("test", Page("b"), default);
         Assert.True(new DirectoryInfo(folder.Path).GetFiles().Sum(f => f.Length) <= 6);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MonochromeEnhancement_IsCachedSeparatelyAndReusesOnlineBytes(bool webp)
+    {
+        using var folder = new TestFolder();
+        using var image = new SKBitmap(256, 96, SKColorType.Gray8, SKAlphaType.Opaque);
+        byte[] ink = [20, 20, 36, 90, 165, 219, 235, 235];
+        for (var x = 0; x < image.Width; x++)
+        {
+            var gray = ink[Math.Clamp(x - 124, 0, ink.Length - 1)];
+            for (var y = 0; y < image.Height; y++)
+                image.SetPixel(x, y, new SKColor(gray, gray, gray));
+        }
+
+        using var encoded = image.Encode(webp ? SKEncodedImageFormat.Webp : SKEncodedImageFormat.Jpeg, 100);
+        var calls = 0;
+        using var cache = new OnlineImageCache(folder.Path, new StubHandler((_, _) =>
+        {
+            Interlocked.Increment(ref calls);
+            return Task.FromResult(Bytes(encoded.ToArray(), webp ? "image/webp" : "image/jpeg"));
+        }));
+        await using var renderer = new PageRenderService(
+            new OnlineComicDocument("test", "comic", "chapter", [Page()], cache));
+        var plain = RenderRequest.FullPage(0, 256);
+        var settings = new PageLayoutSettings(1024, 768, FitMode.FitPage, 1, 1.5, EnhanceMonochrome: true);
+        var enhanced = RenderRequest.ForReader(0, 256, 64, settings, RenderPriority.Prefetch);
+        var original = await renderer.GetAsync(plain, default);
+        var before = original.Page.Pixels.ToArray();
+        var processed = await renderer.GetAsync(enhanced, default);
+
+        Assert.False(processed.CacheHit);
+        Assert.True(WpfBitmapAdapter.TryGetCached(processed.Page, out var bitmap));
+        Assert.True(bitmap?.IsFrozen);
+        var offset = (256 * 20 + 128) * 4;
+        Assert.True(processed.Page.Pixels[offset] > before[offset]);
+        Assert.True(processed.Page.Pixels[offset - 4] < before[offset - 4]);
+        Assert.True(renderer.TryGetCached(enhanced with { Priority = RenderPriority.Immediate }, out var hit));
+        Assert.Same(processed.Page, hit!.Page);
+        var restored = await renderer.GetAsync(plain, default);
+        Assert.Same(original.Page, restored.Page);
+        Assert.Equal(before, restored.Page.Pixels);
+        Assert.Equal(1, calls);
     }
 
     [Theory]

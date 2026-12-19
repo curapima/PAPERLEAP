@@ -8,6 +8,7 @@ public sealed class PageRenderService : IDisposable, IAsyncDisposable
     private const int WidthBucket = 128;
     private const int PriorityCount = 4;
     private readonly IPagedDocument _document;
+    private readonly Func<RenderedPage, CancellationToken, RenderedPage>? _aiProcessor;
     private readonly ByteBudgetLruCache<RenderKey, RenderedPage> _cache;
     private readonly ConcurrentDictionary<RenderKey, RenderOperation> _inFlight = new();
     private readonly ConcurrentQueue<RenderOperation>[] _queues;
@@ -19,8 +20,10 @@ public sealed class PageRenderService : IDisposable, IAsyncDisposable
     public PageRenderService(
         IPagedDocument document,
         long? cacheBudgetBytes = null,
-        int workerCount = 1)
+        int workerCount = 1,
+        Func<RenderedPage, CancellationToken, RenderedPage>? aiProcessor = null)
     {
+        _aiProcessor = aiProcessor;
         _document = document ?? throw new ArgumentNullException(nameof(document));
         if (workerCount <= 0)
         {
@@ -116,7 +119,7 @@ public sealed class PageRenderService : IDisposable, IAsyncDisposable
         RenderKey key,
         CancellationToken cancellationToken)
     {
-        var candidate = new RenderOperation(key, normalized, _document.SupportsRenderCancellation);
+        var candidate = new RenderOperation(key, normalized, normalized.AiDenoise || _document.SupportsRenderCancellation);
         var operation = _inFlight.GetOrAdd(key, candidate);
         if (ReferenceEquals(operation, candidate))
         {
@@ -196,6 +199,19 @@ public sealed class PageRenderService : IDisposable, IAsyncDisposable
     private static RenderRequest Normalize(RenderRequest request)
     {
         request.Region.Validate();
+        if (request.EnhanceMonochrome || request.AiDenoise)
+        {
+            // A second resample in WPF would soften the enhanced strokes.
+            var width = Math.Clamp(request.TargetPixelWidth, 128, 12_288);
+            return width == request.TargetPixelWidth ? request : request with { TargetPixelWidth = width };
+        }
+
+        const RenderFlags enhancements = RenderFlags.EnhanceMonochrome | RenderFlags.AiDenoise;
+        if ((request.Flags & enhancements) != 0 || request.TargetPixelHeight is not null)
+        {
+            request = request with { Flags = request.Flags & ~enhancements, TargetPixelHeight = null };
+        }
+
         var bucketedWidth = Math.Clamp(
             (int)Math.Ceiling(request.TargetPixelWidth / (double)WidthBucket) * WidthBucket,
             128,
@@ -246,6 +262,11 @@ public sealed class PageRenderService : IDisposable, IAsyncDisposable
                 var page = await _document.RenderAsync(operation.Request, operation.Token)
                     .ConfigureAwait(false);
                 operation.Token.ThrowIfCancellationRequested();
+                if (operation.Request.AiDenoise && _aiProcessor is not null)
+                {
+                    page = _aiProcessor(page, operation.Token);
+                    operation.Token.ThrowIfCancellationRequested();
+                }
                 _cache.Set(operation.Key, page, GetRetention(operation.Priority));
                 operation.Complete(page);
             }
@@ -300,6 +321,7 @@ public sealed class PageRenderService : IDisposable, IAsyncDisposable
     private readonly record struct RenderKey(
         int PageIndex,
         int PixelWidth,
+        int? PixelHeight,
         PageRegion Region,
         RenderFlags Flags,
         uint BackgroundColor)
@@ -308,6 +330,7 @@ public sealed class PageRenderService : IDisposable, IAsyncDisposable
             new(
                 request.PageIndex,
                 request.TargetPixelWidth,
+                request.TargetPixelHeight,
                 request.Region,
                 request.Flags,
                 request.BackgroundColor);

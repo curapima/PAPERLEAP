@@ -24,6 +24,7 @@ public partial class MainWindow : Window
     private const int WmGetMinMaxInfo = 0x0024;
     private const uint MonitorDefaultToNearest = 0x00000002;
 
+    private bool _aiWarningShown;
     private readonly ReaderViewModel _viewModel = new();
     private readonly DispatcherTimer _layoutDebounce;
     private bool _updatingSlider;
@@ -207,10 +208,7 @@ public partial class MainWindow : Window
         ReaderSurface.Visibility = Visibility.Visible;
         StatusBar.Visibility = Visibility.Visible;
         StatusRow.Height = new GridLength(_isFullScreen ? 0 : 42);
-        ReaderModeOptions.Visibility = Visibility.Visible;
-        RightToLeftOption.Visibility = Visibility.Visible;
-        KeepCoverOption.Visibility = Visibility.Visible;
-        ReaderToolbarRight.Visibility = Visibility.Visible;
+        ReaderToolbar.Visibility = Visibility.Visible;
         UpdateNavigationChrome();
         UpdateQueueNavigationButtons();
         HideEdgeHoverCues();
@@ -242,10 +240,7 @@ public partial class MainWindow : Window
         ReaderSurface.Visibility = Visibility.Collapsed;
         StatusBar.Visibility = Visibility.Collapsed;
         StatusRow.Height = new GridLength(0);
-        ReaderModeOptions.Visibility = Visibility.Collapsed;
-        RightToLeftOption.Visibility = Visibility.Collapsed;
-        KeepCoverOption.Visibility = Visibility.Collapsed;
-        ReaderToolbarRight.Visibility = Visibility.Collapsed;
+        ReaderToolbar.Visibility = Visibility.Collapsed;
         UpdateNavigationChrome();
     }
 
@@ -441,7 +436,7 @@ public partial class MainWindow : Window
         await ShowFolderAsync(fullPath);
     }
 
-    private async Task ApplyLayoutAndRenderAsync(int? maximumRenderWidth = null)
+    private async Task ApplyLayoutAndRenderAsync(int? maximumRenderWidth, bool keepPageSize)
     {
         if (!_viewModel.HasDocument || _viewModel.VisiblePages.Count == 0 ||
             (_onlineSelection is not null && ReaderSurface.Visibility != Visibility.Visible))
@@ -450,16 +445,28 @@ public partial class MainWindow : Window
         }
 
         var settings = GetLayoutSettings();
-        var renderWidths = ApplyPageGeometry(settings, maximumRenderWidth);
+        // A newly visible scrollbar can change the viewport. Comparing the two
+        // images should leave both the displayed page and its scroll offset alone.
+        var renderWidths = keepPageSize
+            ? _viewModel.VisiblePages.ToDictionary(page => page, page => settings.GetPixelWidth(page.DisplayWidth))
+            : ApplyPageGeometry(settings, maximumRenderWidth);
 
         try
         {
-            if (await _viewModel.RenderVisibleAsync(renderWidths, _viewModel.BeginRenderPass(), settings))
+            // Show a plain preview while opening a book. Only the full pass should
+            // initialize DirectML or queue enhanced neighboring pages.
+            var passSettings = settings.AiDenoise && maximumRenderWidth.HasValue ? null : settings;
+            if (await _viewModel.RenderVisibleAsync(renderWidths, _viewModel.BeginRenderPass(), passSettings))
             {
                 // Real dimensions may differ from the snapshot placeholder. Correct the
                 // layout without inserting another resize debounce before the next pass.
                 _layoutRequestVersion++;
                 _immediateLayoutPending = true;
+            }
+            if (settings.AiDenoise && SpanDenoiser.Unavailable && !_aiWarningShown)
+            {
+                _aiWarningShown = true;
+                ShowToast("AI 降噪不可用，已显示原图", 3000);
             }
         }
         catch (OperationCanceledException)
@@ -472,10 +479,18 @@ public partial class MainWindow : Window
         }
     }
 
-    private PageLayoutSettings GetLayoutSettings() => new(
-        Math.Max(320, ReaderScrollViewer.ViewportWidth - 56),
-        Math.Max(320, ReaderScrollViewer.ViewportHeight - 56),
-        _viewModel.FitMode, _viewModel.Zoom, VisualTreeHelper.GetDpi(this).DpiScaleX);
+    private PageLayoutSettings GetLayoutSettings()
+    {
+        // A previously zoomed page may still have scrollbars during the first fit pass.
+        var useFullArea = _isFullScreen && _viewModel.FitMode == FitMode.FitPage;
+        var width = useFullArea ? ReaderScrollViewer.ActualWidth : ReaderScrollViewer.ViewportWidth;
+        var height = useFullArea ? ReaderScrollViewer.ActualHeight : ReaderScrollViewer.ViewportHeight;
+        var inset = _isFullScreen ? 0 : 56;
+        return new PageLayoutSettings(Math.Max(320, width - inset), Math.Max(320, height - inset),
+            _viewModel.FitMode, _viewModel.Zoom, VisualTreeHelper.GetDpi(this).DpiScaleX,
+            IsFullScreen: _isFullScreen, EnhanceMonochrome: _viewModel.EnhanceMonochrome,
+            AiDenoise: _viewModel.Enhancement == ImageEnhancement.AiDenoise);
+    }
 
     private Dictionary<PageSlotViewModel, int> ApplyPageGeometry(
         PageLayoutSettings settings, int? maximumRenderWidth = null)
@@ -509,7 +524,7 @@ public partial class MainWindow : Window
         _layoutDebounce.Start();
     }
 
-    private async Task ProcessLayoutRequestsAsync()
+    private async Task ProcessLayoutRequestsAsync(bool keepPageSize = false)
     {
         if (_layoutPassRunning)
         {
@@ -527,7 +542,8 @@ public partial class MainWindow : Window
                 var isInitialPreview = _initialPreviewPending;
                 _initialPreviewPending = false;
                 var previewCap = isInitialPreview && ShouldUseInitialPreview() ? 768 : (int?)null;
-                await ApplyLayoutAndRenderAsync(previewCap);
+                await ApplyLayoutAndRenderAsync(previewCap, keepPageSize && !isInitialPreview);
+                keepPageSize = false;
                 if (previewCap is null && passVersion == _layoutRequestVersion)
                 {
                     StartOnlineChapterPrefetch();
@@ -561,7 +577,7 @@ public partial class MainWindow : Window
         var settings = GetLayoutSettings();
         var sizes = _viewModel.VisiblePages.Select(page => page.PageSize).ToArray();
         var layout = settings.Calculate(sizes);
-        return layout.Any(size => size.PixelWidth > 896);
+        return settings.AiDenoise || layout.Any(size => size.PixelWidth > 896);
     }
 
     private async void Navigate(bool next)
@@ -744,6 +760,26 @@ public partial class MainWindow : Window
         else if (e.PropertyName == nameof(ReaderViewModel.HasDocument))
         {
             UpdateNavigationChrome();
+        }
+        else if (e.PropertyName == nameof(ReaderViewModel.Enhancement) && IsLoaded && !_applyingPreferences)
+        {
+            FinishSlideAnimation();
+            if (_layoutPassRunning || _layoutDebounce.IsEnabled)
+            {
+                ScheduleLayout();
+            }
+            else
+            {
+                _ = ProcessLayoutRequestsAsync(keepPageSize: true);
+            }
+            CaptureAndSchedulePreferencesSave();
+            ShowToast(_viewModel.Enhancement switch
+            {
+                ImageEnhancement.AiDenoise => "AI 降噪 2× · SPANV2",
+                ImageEnhancement.Monochrome => "已开启黑白增强",
+                _ => "已恢复原图"
+            }, 1000);
+            RestoreReaderFocus();
         }
     }
 
@@ -1036,6 +1072,11 @@ public partial class MainWindow : Window
 
     private void ToggleFullScreen()
     {
+        var entering = !_isFullScreen;
+        WindowEdge.BorderThickness = new Thickness(entering ? 0 : 1);
+        ReaderHost.Margin = new Thickness(entering ? 0 : 12);
+        Resources["ReaderPageMargin"] = new Thickness(entering ? 0 : 6);
+        Resources["ReaderPageBorderThickness"] = new Thickness(entering ? 0 : 1);
         if (!_isFullScreen)
         {
             _windowStyleBeforeFullScreen = WindowStyle;
@@ -1476,6 +1517,18 @@ public partial class MainWindow : Window
                 break;
             case Key.C when modifiers == ModifierKeys.None:
                 ToggleKeepCoverWithFeedback();
+                e.Handled = true;
+                break;
+            case Key.I when modifiers == ModifierKeys.None && _viewModel.HasDocument:
+                if (!e.IsRepeat)
+                {
+                    _viewModel.Enhancement = _viewModel.Enhancement == ImageEnhancement.AiDenoise
+                        ? ImageEnhancement.Original : ImageEnhancement.AiDenoise;
+                }
+                e.Handled = true;
+                break;
+            case Key.E when modifiers == ModifierKeys.None:
+                if (!e.IsRepeat) _viewModel.EnhanceMonochrome = !_viewModel.EnhanceMonochrome;
                 e.Handled = true;
                 break;
             case Key.T when modifiers == ModifierKeys.None:

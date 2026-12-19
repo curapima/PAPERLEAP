@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:vm="clr-namespace:PAPERLEAP.ViewModels"
         xmlns:controls="clr-namespace:PAPERLEAP.Controls"
         mc:Ignorable="d"
         Title="{Binding Title}"
@@ -40,6 +41,7 @@
   <Window.Resources>
     <BooleanToVisibilityConverter x:Key="VisibleWhenTrue" />
     <Thickness x:Key="ReaderPageMargin">6</Thickness>
+    <Thickness x:Key="ReaderPageBorderThickness">1</Thickness>
     <SolidColorBrush x:Key="ReaderCanvasBrush" Color="#FFFFFF" />
     <SolidColorBrush x:Key="ReaderCardBackground" Color="#FFFFFF" />
     <SolidColorBrush x:Key="ReaderCardBorder" Color="#1F000000" />
@@ -62,7 +64,7 @@
       <Border Margin="{DynamicResource ReaderPageMargin}"
               Background="{DynamicResource ReaderCardBackground}"
               BorderBrush="{DynamicResource ReaderCardBorder}"
-              BorderThickness="1"
+              BorderThickness="{DynamicResource ReaderPageBorderThickness}"
               CornerRadius="3"
               CacheMode="BitmapCache">
         <Grid Width="{Binding DisplayWidth}" Height="{Binding DisplayHeight}"
@@ -480,24 +482,35 @@
           </Grid>
 
           <!-- 阅读工具栏（全屏时复用于顶边浮层） -->
-          <Border Grid.Row="1" Background="#FBFBFB"
+          <Border x:Name="ReaderToolbar" Grid.Row="1" Background="#FBFBFB"
                   BorderBrush="{StaticResource SubtleBorder}" BorderThickness="0,1,0,0">
             <Grid Margin="14,0">
-              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+              </Grid.ColumnDefinitions>
+              <Grid HorizontalAlignment="Left" VerticalAlignment="Center">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+                  <ColumnDefinition Width="Auto" />
+                  <ColumnDefinition Width="Auto" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
                 <!-- 全屏专属上下文区：返回 + 书名 -->
-                <StackPanel x:Name="FullscreenLeftGroup" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
+                <DockPanel x:Name="FullscreenLeftGroup" VerticalAlignment="Center" Visibility="Collapsed">
                   <Button Style="{StaticResource IconButton}" Click="FullscreenBackToLibrary_Click"
                           ToolTip="退出全屏并返回书库">
                     <Path Width="13" Height="13" Style="{StaticResource IconPath}" Data="{StaticResource IconArrowLeft}"
                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                   </Button>
+                  <Border DockPanel.Dock="Right" Style="{StaticResource Divider}" Margin="10,0" />
                   <TextBlock Margin="6,0,2,0" MaxWidth="200" VerticalAlignment="Center"
                              FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource PrimaryText}"
                              Text="{Binding DisplayTitle}" TextTrimming="CharacterEllipsis" />
-                  <Border Style="{StaticResource Divider}" Margin="10,0" />
-                </StackPanel>
+                </DockPanel>
 
-                <Border x:Name="ReaderModeOptions" Padding="2" Background="#EFEFEF" CornerRadius="9">
+                <Border x:Name="ReaderModeOptions" Grid.Column="1" Padding="2" Background="#EFEFEF" CornerRadius="9">
                   <StackPanel Orientation="Horizontal">
                     <RadioButton x:Name="SinglePageOption" GroupName="ReaderMode" Style="{StaticResource SegmentButton}"
                                  Click="SinglePageButton_Click" Content="单页" ToolTip="单页阅读（M）" />
@@ -505,15 +518,24 @@
                                  IsChecked="True" Click="DoublePageButton_Click" Content="双页" ToolTip="双页阅读（M）" />
                   </StackPanel>
                 </Border>
-                <CheckBox x:Name="RightToLeftOption" Style="{StaticResource OptionChip}" Content="日漫 RTL"
+                <CheckBox x:Name="RightToLeftOption" Grid.Column="2" Style="{StaticResource OptionChip}" Content="日漫 RTL"
+                          VerticalAlignment="Center"
                           IsChecked="{Binding RightToLeft}" Click="LayoutOption_Click"
                           ToolTip="日漫从右到左（R）：点击左侧或按 ← 下一页；普通模式右侧或 → 下一页" />
-                <CheckBox x:Name="KeepCoverOption" Style="{StaticResource OptionChip}" Content="封面单独"
+                <CheckBox x:Name="KeepCoverOption" Grid.Column="3" Style="{StaticResource OptionChip}" Content="封面单独"
+                          VerticalAlignment="Center"
                           IsChecked="{Binding KeepCoverSingle}" Click="LayoutOption_Click"
                           ToolTip="双页模式下将第 1 页作为单独封面（C）" />
-              </StackPanel>
+                <ComboBox x:Name="EnhancementCombo" Grid.Column="4" Width="108" Height="32"
+                          SelectedValuePath="Tag" SelectedValue="{Binding Enhancement, Mode=TwoWay}"
+                          ToolTip="黑白增强（E）或 SPANV2 黑白漫画降噪放大（I）。彩页和超大页面保留原图。">
+                  <ComboBoxItem Content="原图" Tag="{x:Static vm:ImageEnhancement.Original}" />
+                  <ComboBoxItem Content="黑白增强" Tag="{x:Static vm:ImageEnhancement.Monochrome}" />
+                  <ComboBoxItem Content="AI 降噪 2×" Tag="{x:Static vm:ImageEnhancement.AiDenoise}" />
+                </ComboBox>
+              </Grid>
 
-              <StackPanel x:Name="ReaderToolbarRight" HorizontalAlignment="Right" Orientation="Horizontal" VerticalAlignment="Center">
+              <StackPanel x:Name="ReaderToolbarRight" Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal" VerticalAlignment="Center">
                 <Button x:Name="ReaderDrawerButton" Padding="10,6" Click="ReaderDrawerButton_Click"
                         ToolTip="目录 / 书卷列表（B）">
                   <StackPanel Orientation="Horizontal">
@@ -1221,7 +1243,7 @@
                 <StackPanel Grid.Column="2">
                   <TextBlock Text="视图与缩放" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,10" />
                   <TextBlock FontSize="12" Foreground="{StaticResource SecondaryText}" LineHeight="26"
-                             Text="Ctrl + 滚轮        以鼠标为中心无级缩放&#10;+ / -              放大 / 缩小&#10;0 / Ctrl + 0       重置缩放至 100%&#10;F                  循环切换适配方式&#10;M                  切换单页 / 双页模式&#10;R                  切换日漫 RTL / 普通顺序&#10;C                  切换封面单独显示&#10;T                  切换背景（纸白 / 暖纸 / 暗夜）&#10;F5                 重试失败页面" />
+                             Text="Ctrl + 滚轮        以鼠标为中心无级缩放&#10;+ / -              放大 / 缩小&#10;0 / Ctrl + 0       重置缩放至 100%&#10;F                  循环切换适配方式&#10;M                  切换单页 / 双页模式&#10;R                  切换日漫 RTL / 普通顺序&#10;C                  切换封面单独显示&#10;E                  切换黑白增强 / 原图&#10;I                  切换 AI 降噪 2× / 原图&#10;T                  切换背景（纸白 / 暖纸 / 暗夜）&#10;F5                 重试失败页面" />
                   <TextBlock Text="Xbox 手柄" FontSize="13" FontWeight="SemiBold" Margin="0,18,0,10" />
                   <TextBlock FontSize="12" Foreground="{StaticResource SecondaryText}" LineHeight="26"
                              Text="LB / RB · 方向键   前后翻页 / 移动焦点&#10;左 / 右摇杆        平移页面 / 滚动列表&#10;LT / RT            缩小 / 放大&#10;Menu / View        全屏 / 全屏工具栏&#10;A / B / X / Y      确认 / 返回 / 重试 / 单双页" />
