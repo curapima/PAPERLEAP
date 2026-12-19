@@ -3,6 +3,13 @@ using System.Text.Json.Serialization;
 
 namespace PAPERLEAP.Domain;
 
+public enum FullScreenMargin
+{
+    None,
+    Small,
+    Standard
+}
+
 public sealed record UserPreferences
 {
     public ReaderMode ReaderMode { get; init; } = ReaderMode.DoublePage;
@@ -12,6 +19,7 @@ public sealed record UserPreferences
     public bool EnhanceMonochrome { get; init; }
     public bool AiDenoise { get; init; }
     public ReaderTheme ReaderTheme { get; init; } = ReaderTheme.Light;
+    public FullScreenMargin FullScreenMargin { get; init; }
     public bool ChapterDescending { get; init; }
     public double? WindowWidth { get; init; }
     public double? WindowHeight { get; init; }
@@ -34,6 +42,7 @@ public sealed record UserPreferences
             ReaderMode = readerMode,
             FitMode = fitMode,
             ReaderTheme = theme,
+            FullScreenMargin = Enum.IsDefined(FullScreenMargin) ? FullScreenMargin : FullScreenMargin.None,
             WindowWidth = width,
             WindowHeight = height,
             WindowLeft = left,

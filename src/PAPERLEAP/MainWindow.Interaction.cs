@@ -63,6 +63,9 @@ public partial class MainWindow
         _applyingPreferences = true;
         try
         {
+            NoMarginOption.IsChecked = sanitized.FullScreenMargin == FullScreenMargin.None;
+            SmallMarginOption.IsChecked = sanitized.FullScreenMargin == FullScreenMargin.Small;
+            StandardMarginOption.IsChecked = sanitized.FullScreenMargin == FullScreenMargin.Standard;
             _viewModel.RightToLeft = sanitized.RightToLeft;
             _viewModel.KeepCoverSingle = sanitized.KeepCoverSingle;
             _viewModel.Enhancement = sanitized.AiDenoise ? ImageEnhancement.AiDenoise
@@ -125,7 +128,7 @@ public partial class MainWindow
     {
         if (!_preferencesLoaded || _applyingPreferences) return;
 
-        var isMaximized = !_isFullScreen && WindowState == WindowState.Maximized;
+        var isMaximized = (_isFullScreen ? _windowStateBeforeFullScreen : WindowState) == WindowState.Maximized;
         var bounds = !_isFullScreen && WindowState == WindowState.Normal
             ? new Rect(Left, Top, Width, Height)
             : RestoreBounds;
@@ -139,6 +142,7 @@ public partial class MainWindow
             EnhanceMonochrome = _viewModel.EnhanceMonochrome,
             AiDenoise = _viewModel.Enhancement == ImageEnhancement.AiDenoise,
             ReaderTheme = _viewModel.Theme,
+            FullScreenMargin = SelectedFullScreenMargin,
             WindowWidth = bounds.Width >= MinWidth ? bounds.Width : current.WindowWidth,
             WindowHeight = bounds.Height >= MinHeight ? bounds.Height : current.WindowHeight,
             WindowLeft = double.IsFinite(bounds.Left) ? bounds.Left : current.WindowLeft,
@@ -179,11 +183,11 @@ public partial class MainWindow
     internal void ApplyReaderTheme(ReaderTheme theme, bool notify = true)
     {
         _viewModel.Theme = theme;
-        var (canvas, cardBg, cardBorder, cardText, toastBg, toastFg, iconKey) = theme switch
+        var (canvas, cardBg, cardBorder, cardText, toastBg, toastFg) = theme switch
         {
-            ReaderTheme.Sepia => ("#F4EFE6", "#FBF8F2", "#264A3E2A", "#857662", "#E62D261E", "#FFFBF5", "IconSepia"),
-            ReaderTheme.Dark => ("#18181A", "#232326", "#2AFFFFFF", "#A8A8B2", "#EBF4F4F6", "#161616", "IconMoon"),
-            _ => ("#FFFFFF", "#FFFFFF", "#1F000000", "#9A9A9A", "#E6161616", "#FFFFFF", "IconSun")
+            ReaderTheme.Sepia => ("#F4EFE6", "#FBF8F2", "#264A3E2A", "#857662", "#E62D261E", "#FFFBF5"),
+            ReaderTheme.Dark => ("#18181A", "#232326", "#2AFFFFFF", "#A8A8B2", "#EBF4F4F6", "#161616"),
+            _ => ("#FFFFFF", "#FFFFFF", "#1F000000", "#9A9A9A", "#E6161616", "#FFFFFF")
         };
 
         Resources["ReaderCanvasBrush"] = CreateFrozenBrush(canvas);
@@ -193,10 +197,9 @@ public partial class MainWindow
         ToastBorder.Background = CreateFrozenBrush(toastBg);
         ToastText.Foreground = CreateFrozenBrush(toastFg);
 
-        if (TryFindResource(iconKey) is Geometry iconGeometry)
-        {
-            ThemeToggleIcon.Data = iconGeometry;
-        }
+        LightOption.IsChecked = theme == ReaderTheme.Light;
+        SepiaOption.IsChecked = theme == ReaderTheme.Sepia;
+        DarkOption.IsChecked = theme == ReaderTheme.Dark;
 
         if (notify)
         {
@@ -224,9 +227,53 @@ public partial class MainWindow
         return brush;
     }
 
-    private void ThemeToggleButton_Click(object sender, RoutedEventArgs e)
+    private void ReaderTheme_Click(object sender, RoutedEventArgs e)
     {
-        CycleReaderTheme();
+        ApplyReaderTheme(DarkOption.IsChecked == true ? ReaderTheme.Dark :
+            SepiaOption.IsChecked == true ? ReaderTheme.Sepia : ReaderTheme.Light, notify: false);
+    }
+
+    private FullScreenMargin SelectedFullScreenMargin =>
+        StandardMarginOption.IsChecked == true ? FullScreenMargin.Standard :
+        SmallMarginOption.IsChecked == true ? FullScreenMargin.Small : FullScreenMargin.None;
+
+    private double FullScreenInset => SelectedFullScreenMargin switch
+    {
+        FullScreenMargin.Standard => 28,
+        FullScreenMargin.Small => 12,
+        _ => 0
+    };
+
+    private void FullScreenMargin_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isFullScreen)
+        {
+            FinishSlideAnimation();
+            ReaderHost.Margin = new Thickness(FullScreenInset);
+            ScheduleLayout();
+        }
+        CaptureAndSchedulePreferencesSave();
+    }
+
+    private void ReaderSettingsButton_Click(object sender, RoutedEventArgs e)
+    {
+        CloseReaderDrawer();
+        CloseJumpPageOverlay();
+        ReaderSettingsOverlay.Visibility = Visibility.Visible;
+        var selected = StandardMarginOption.IsChecked == true ? StandardMarginOption :
+            SmallMarginOption.IsChecked == true ? SmallMarginOption : NoMarginOption;
+        selected.Focus();
+    }
+
+    private void ReaderSettingsBackdrop_Click(object sender, MouseButtonEventArgs e)
+    {
+        CloseReaderSettings();
+        e.Handled = true;
+    }
+
+    private void CloseReaderSettings()
+    {
+        ReaderSettingsOverlay.Visibility = Visibility.Collapsed;
         RestoreReaderFocus();
     }
 
@@ -1064,7 +1111,11 @@ public partial class MainWindow
 
     // ================= 快捷键指南弹窗（? / F1） =================
 
-    private void ShortcutsButton_Click(object sender, RoutedEventArgs e) => ToggleShortcutsOverlay();
+    private void ShortcutsButton_Click(object sender, RoutedEventArgs e)
+    {
+        CloseReaderSettings();
+        ToggleShortcutsOverlay();
+    }
 
     private void ToggleShortcutsOverlay()
     {
@@ -1091,6 +1142,7 @@ public partial class MainWindow
     private void CloseShortcuts_Click(object sender, RoutedEventArgs e) => CloseShortcutsOverlay();
 
     private bool IsAnyReaderOverlayOpen() =>
+        ReaderSettingsOverlay.Visibility == Visibility.Visible ||
         JumpPageOverlay.Visibility == Visibility.Visible ||
         ReaderDrawerOverlay.Visibility == Visibility.Visible ||
         ShortcutsOverlay.Visibility == Visibility.Visible;
@@ -1134,6 +1186,11 @@ public partial class MainWindow
 
     private void NavigateBackGlobal()
     {
+        if (ReaderSettingsOverlay.Visibility == Visibility.Visible)
+        {
+            CloseReaderSettings();
+            return;
+        }
         if (ShortcutsOverlay.Visibility == Visibility.Visible)
         {
             CloseShortcutsOverlay();

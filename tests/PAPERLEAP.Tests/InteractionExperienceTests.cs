@@ -31,6 +31,7 @@ public sealed class InteractionExperienceTests
                 KeepCoverSingle = false,
                 EnhanceMonochrome = true,
                 ReaderTheme = ReaderTheme.Dark,
+                FullScreenMargin = FullScreenMargin.Small,
                 ChapterDescending = true,
                 WindowWidth = 1440,
                 WindowHeight = 900,
@@ -47,6 +48,7 @@ public sealed class InteractionExperienceTests
             Assert.False(reloaded.Current.KeepCoverSingle);
             Assert.True(reloaded.Current.EnhanceMonochrome);
             Assert.Equal(ReaderTheme.Dark, reloaded.Current.ReaderTheme);
+            Assert.Equal(FullScreenMargin.Small, reloaded.Current.FullScreenMargin);
             Assert.True(reloaded.Current.ChapterDescending);
             Assert.Equal(1440, reloaded.Current.WindowWidth);
             Assert.Equal(900, reloaded.Current.WindowHeight);
@@ -58,6 +60,7 @@ public sealed class InteractionExperienceTests
                 ReaderMode = (ReaderMode)999,
                 FitMode = (FitMode)999,
                 ReaderTheme = (ReaderTheme)999,
+                FullScreenMargin = (FullScreenMargin)999,
                 WindowWidth = 120,
                 WindowHeight = double.NaN,
                 WindowLeft = double.PositiveInfinity
@@ -65,6 +68,7 @@ public sealed class InteractionExperienceTests
             Assert.Equal(ReaderMode.DoublePage, sanitized.ReaderMode);
             Assert.Equal(FitMode.FitPage, sanitized.FitMode);
             Assert.Equal(ReaderTheme.Light, sanitized.ReaderTheme);
+            Assert.Equal(FullScreenMargin.None, sanitized.FullScreenMargin);
             Assert.Null(sanitized.WindowWidth);
             Assert.Null(sanitized.WindowHeight);
             Assert.Null(sanitized.WindowLeft);
@@ -264,12 +268,29 @@ public sealed class InteractionExperienceTests
                 Assert.Equal(Visibility.Visible, fsLeft.Visibility);
                 Invoke(window, "HandleReaderClick", 0.5);
                 Assert.Equal(Visibility.Visible, toolbar.Visibility);
+                var host = (Grid)window.FindName("ReaderHost");
+                var settings = (Grid)window.FindName("ReaderSettingsOverlay");
+                Assert.Equal(new Thickness(0), host.Margin);
+                Invoke(window, "ReaderSettingsButton_Click", window, new RoutedEventArgs());
+                Assert.Equal(Visibility.Visible, settings.Visibility);
+                var margin = (RadioButton)window.FindName("StandardMarginOption");
+                margin.IsChecked = true;
+                Invoke(window, "FullScreenMargin_Click", margin, new RoutedEventArgs());
+                Assert.Equal(new Thickness(28), host.Margin);
+                PressKey(Key.I);
+                Assert.Equal(ImageEnhancement.AiDenoise, reader.Enhancement);
+                Assert.Equal(new Thickness(28), host.Margin);
+                PressKey(Key.I);
+                PressKey(Key.Escape);
+                Assert.Equal(Visibility.Collapsed, settings.Visibility);
+                Assert.Equal(Visibility.Visible, fsLeft.Visibility);
                 var pageBefore = reader.CurrentPage;
                 Invoke(window, "HandleReaderClick", 0.1);
                 Assert.Equal(pageBefore, reader.CurrentPage);
                 Assert.False(toolbar.IsHitTestVisible);
                 Invoke(window, "ToggleFullScreen");
                 Assert.Equal(Visibility.Collapsed, fsLeft.Visibility);
+                Assert.Equal(new Thickness(12), host.Margin);
             }
             finally
             {

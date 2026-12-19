@@ -494,8 +494,6 @@
                   <ColumnDefinition Width="*" />
                   <ColumnDefinition Width="Auto" />
                   <ColumnDefinition Width="Auto" />
-                  <ColumnDefinition Width="Auto" />
-                  <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <!-- 全屏专属上下文区：返回 + 书名 -->
                 <DockPanel x:Name="FullscreenLeftGroup" VerticalAlignment="Center" Visibility="Collapsed">
@@ -518,15 +516,7 @@
                                  IsChecked="True" Click="DoublePageButton_Click" Content="双页" ToolTip="双页阅读（M）" />
                   </StackPanel>
                 </Border>
-                <CheckBox x:Name="RightToLeftOption" Grid.Column="2" Style="{StaticResource OptionChip}" Content="日漫 RTL"
-                          VerticalAlignment="Center"
-                          IsChecked="{Binding RightToLeft}" Click="LayoutOption_Click"
-                          ToolTip="日漫从右到左（R）：点击左侧或按 ← 下一页；普通模式右侧或 → 下一页" />
-                <CheckBox x:Name="KeepCoverOption" Grid.Column="3" Style="{StaticResource OptionChip}" Content="封面单独"
-                          VerticalAlignment="Center"
-                          IsChecked="{Binding KeepCoverSingle}" Click="LayoutOption_Click"
-                          ToolTip="双页模式下将第 1 页作为单独封面（C）" />
-                <ComboBox x:Name="EnhancementCombo" Grid.Column="4" Width="108" Height="32"
+                <ComboBox x:Name="EnhancementCombo" Grid.Column="2" Margin="8,0,0,0" Width="108" Height="32"
                           SelectedValuePath="Tag" SelectedValue="{Binding Enhancement, Mode=TwoWay}"
                           ToolTip="黑白增强（E）或 SPANV2 黑白漫画降噪放大（I）。彩页和超大页面保留原图。">
                   <ComboBoxItem Content="原图" Tag="{x:Static vm:ImageEnhancement.Original}" />
@@ -568,20 +558,15 @@
                         Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                 </Button>
                 <Border Style="{StaticResource Divider}" Margin="8,0" />
-                <Button x:Name="ThemeToggleButton" Padding="9,6" Click="ThemeToggleButton_Click"
-                        ToolTip="切换阅读背景：纸白 / 暖纸 / 暗夜（T）">
+                <Button x:Name="ReaderSettingsButton" Padding="10,6" Click="ReaderSettingsButton_Click"
+                        AutomationProperties.Name="阅读设置"
+                        ToolTip="阅读设置">
                   <StackPanel Orientation="Horizontal">
-                    <Path x:Name="ThemeToggleIcon" Width="13" Height="13" VerticalAlignment="Center"
-                          Style="{StaticResource IconPath}" Data="{StaticResource IconSun}"
+                    <Path Width="14" Height="14" VerticalAlignment="Center" Style="{StaticResource IconPath}"
+                          Data="M3,6 H8 M12,6 H21 M3,17 H13 M17,17 H21 M8,3 V9 H12 V3 Z M13,14 V20 H17 V14 Z"
                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                    <TextBlock Margin="5,0,0,0" VerticalAlignment="Center" FontSize="11.5"
-                               Text="{Binding ThemeLabel}" />
+                    <TextBlock Margin="6,0,0,0" VerticalAlignment="Center" FontSize="11.5" Text="阅读设置" />
                   </StackPanel>
-                </Button>
-                <Button Style="{StaticResource IconButton}" Click="ShortcutsButton_Click"
-                        ToolTip="快捷键与手势指南（? / F1）">
-                  <Path Width="14" Height="14" Style="{StaticResource IconPath}" Data="{StaticResource IconKeyboard}"
-                        Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                 </Button>
                 <Button x:Name="FullScreenButton" Style="{StaticResource IconButton}"
                         Click="FullScreenButton_Click" ToolTip="进入全屏（F11）">
@@ -1183,6 +1168,53 @@
                   Click="PageLabelButton_Click" ToolTip="点击快速跳页（G / Ctrl + G）" />
         </Grid>
       </Border>
+
+      <!-- 阅读设置 -->
+      <Grid x:Name="ReaderSettingsOverlay" Grid.RowSpan="3" Panel.ZIndex="40" Visibility="Collapsed">
+        <Border Background="Transparent" MouseLeftButtonDown="ReaderSettingsBackdrop_Click" />
+        <DockPanel VerticalAlignment="Top" HorizontalAlignment="Right" Margin="0,0,14,0">
+          <Border DockPanel.Dock="Top" Height="{Binding ActualHeight, ElementName=TopToolbar}" />
+          <Border Width="300" Background="White" CornerRadius="12" Padding="18" Margin="0,6,0,0"
+                  BorderBrush="{StaticResource SubtleBorder}" BorderThickness="1"
+                  KeyboardNavigation.TabNavigation="Cycle">
+            <Border.Effect>
+              <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.14" />
+            </Border.Effect>
+            <StackPanel>
+              <TextBlock Text="阅读设置" FontWeight="SemiBold" FontSize="15" />
+              <TextBlock Text="全屏留白" Margin="0,16,0,7" Foreground="{StaticResource SecondaryText}" />
+              <Border Padding="2" Background="#EFEFEF" CornerRadius="9">
+                <UniformGrid Rows="1">
+                  <RadioButton x:Name="NoMarginOption" GroupName="FullScreenMargin" Content="无"
+                               Style="{StaticResource SegmentButton}" Click="FullScreenMargin_Click" />
+                  <RadioButton x:Name="SmallMarginOption" GroupName="FullScreenMargin" Content="少量"
+                               Style="{StaticResource SegmentButton}" Click="FullScreenMargin_Click" />
+                  <RadioButton x:Name="StandardMarginOption" GroupName="FullScreenMargin" Content="标准"
+                               Style="{StaticResource SegmentButton}" Click="FullScreenMargin_Click" />
+                </UniformGrid>
+              </Border>
+              <TextBlock Text="阅读背景" Margin="0,16,0,7" Foreground="{StaticResource SecondaryText}" />
+              <Border Padding="2" Background="#EFEFEF" CornerRadius="9">
+                <UniformGrid Rows="1">
+                  <RadioButton x:Name="LightOption" GroupName="ReaderTheme" Content="纸白"
+                               Style="{StaticResource SegmentButton}" Click="ReaderTheme_Click" />
+                  <RadioButton x:Name="SepiaOption" GroupName="ReaderTheme" Content="暖纸"
+                               Style="{StaticResource SegmentButton}" Click="ReaderTheme_Click" />
+                  <RadioButton x:Name="DarkOption" GroupName="ReaderTheme" Content="暗夜"
+                               Style="{StaticResource SegmentButton}" Click="ReaderTheme_Click" />
+                </UniformGrid>
+              </Border>
+              <Border Margin="0,16,0,10" Height="1" Background="{StaticResource SubtleBorder}" />
+              <CheckBox x:Name="RightToLeftOption" Margin="0,6" Content="从右向左翻页（日漫）"
+                        IsChecked="{Binding RightToLeft}" Click="LayoutOption_Click" ToolTip="切换阅读方向（R）" />
+              <CheckBox x:Name="KeepCoverOption" Margin="0,6" Content="双页时单独显示封面"
+                        IsChecked="{Binding KeepCoverSingle}" Click="LayoutOption_Click" ToolTip="封面单独显示（C）" />
+              <Button Margin="0,12,0,0" Style="{StaticResource OutlinedButton}" Click="ShortcutsButton_Click"
+                      Content="快捷键与手势指南    F1" />
+            </StackPanel>
+          </Border>
+        </DockPanel>
+      </Grid>
 
       <!-- ================= 全局拖放视觉遮罩 ================= -->
       <Grid x:Name="DropOverlay" Grid.RowSpan="3" Panel.ZIndex="42" Visibility="Collapsed" IsHitTestVisible="False">

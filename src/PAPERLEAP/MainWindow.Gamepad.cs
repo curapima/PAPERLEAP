@@ -90,12 +90,20 @@ public partial class MainWindow
                 return;
             }
         }
-        ScrollWithGamepad(input.ScrollX, input.ScrollY);
+        if (ReaderSettingsOverlay.Visibility != Visibility.Visible) ScrollWithGamepad(input.ScrollX, input.ScrollY);
     }
 
     private void HandleGamepadCommand(GamepadCommand command)
     {
         var reading = ReaderSurface.Visibility == Visibility.Visible && _viewModel.HasDocument;
+        if (ReaderSettingsOverlay.Visibility == Visibility.Visible)
+        {
+            if (command == GamepadCommand.Back) CloseReaderSettings();
+            else if (command == GamepadCommand.Confirm) ConfirmGamepadFocus();
+            else if (command is GamepadCommand.Left or GamepadCommand.Right or GamepadCommand.Up or GamepadCommand.Down)
+                MoveGamepadFocus(command);
+            return;
+        }
         if (command == GamepadCommand.Back)
         {
             if (FocusedGamepadComboBox() is { IsDropDownOpen: true } combo) combo.IsDropDownOpen = false;

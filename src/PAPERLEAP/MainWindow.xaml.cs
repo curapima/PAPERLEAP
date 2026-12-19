@@ -485,7 +485,7 @@ public partial class MainWindow : Window
         var useFullArea = _isFullScreen && _viewModel.FitMode == FitMode.FitPage;
         var width = useFullArea ? ReaderScrollViewer.ActualWidth : ReaderScrollViewer.ViewportWidth;
         var height = useFullArea ? ReaderScrollViewer.ActualHeight : ReaderScrollViewer.ViewportHeight;
-        var inset = _isFullScreen ? 0 : 56;
+        var inset = _isFullScreen ? 2 * FullScreenInset : 56;
         return new PageLayoutSettings(Math.Max(320, width - inset), Math.Max(320, height - inset),
             _viewModel.FitMode, _viewModel.Zoom, VisualTreeHelper.GetDpi(this).DpiScaleX,
             IsFullScreen: _isFullScreen, EnhanceMonochrome: _viewModel.EnhanceMonochrome,
@@ -779,7 +779,7 @@ public partial class MainWindow : Window
                 ImageEnhancement.Monochrome => "已开启黑白增强",
                 _ => "已恢复原图"
             }, 1000);
-            RestoreReaderFocus();
+            if (!IsAnyReaderOverlayOpen()) RestoreReaderFocus();
         }
     }
 
@@ -1074,7 +1074,7 @@ public partial class MainWindow : Window
     {
         var entering = !_isFullScreen;
         WindowEdge.BorderThickness = new Thickness(entering ? 0 : 1);
-        ReaderHost.Margin = new Thickness(entering ? 0 : 12);
+        ReaderHost.Margin = new Thickness(entering ? FullScreenInset : 12);
         Resources["ReaderPageMargin"] = new Thickness(entering ? 0 : 6);
         Resources["ReaderPageBorderThickness"] = new Thickness(entering ? 0 : 1);
         if (!_isFullScreen)
@@ -1317,6 +1317,24 @@ public partial class MainWindow : Window
         var inTextInput = IsTextInputControl(e.OriginalSource as DependencyObject);
 
         // 1. Overlays take top priority
+        if (ReaderSettingsOverlay.Visibility == Visibility.Visible)
+        {
+            if (key == Key.Escape || (key == Key.Left && modifiers == ModifierKeys.Alt))
+            {
+                CloseReaderSettings();
+                e.Handled = true;
+                return;
+            }
+            if (key is Key.F1 or Key.OemQuestion or Key.F11 || (modifiers == ModifierKeys.Control && key == Key.O))
+            {
+                CloseReaderSettings();
+            }
+            else if (key is not (Key.R or Key.C or Key.T or Key.E or Key.I))
+            {
+                return;
+            }
+        }
+
         if (ShortcutsOverlay.Visibility == Visibility.Visible)
         {
             if (key is Key.Escape or Key.F1 or Key.OemQuestion)

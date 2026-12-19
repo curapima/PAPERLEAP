@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1 — 2026-12-19
+
+- Restore reading settings with three saved fullscreen margins alongside AI 2× denoising and monochrome sharpening.
+- Preserve the maximized window preference when changing settings in fullscreen.
+
 ## 0.5.0 — 2026-12-19
 
 - Add optional SPANV2 2× denoising with local DirectML inference for monochrome comics. Press I to compare with the original.
