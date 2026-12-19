@@ -5,7 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
-    <Version>0.5.3</Version>
+    <Version>0.5.4</Version>
     <Product>PAPERLEAP</Product>
     <Authors>curapima</Authors>
     <RepositoryUrl>https://github.com/curapima/PAPERLEAP</RepositoryUrl>

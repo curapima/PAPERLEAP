@@ -396,6 +396,52 @@ public sealed class OnlineImageTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task ComicHd_ProcessesNativeImageAndCachesOnlyTheFinalDisplaySize(bool webp)
+    {
+        using var folder = new TestFolder();
+        var data = EncodeImage(201, 300, new SKColor(172, 93, 56),
+            webp ? SKEncodedImageFormat.Webp : SKEncodedImageFormat.Jpeg);
+        var downloads = 0;
+        using var cache = new OnlineImageCache(folder.Path, new StubHandler((_, _) =>
+        {
+            Interlocked.Increment(ref downloads);
+            return Task.FromResult(Bytes(data, webp ? "image/webp" : "image/jpeg"));
+        }));
+        var calls = 0;
+        var document = new OnlineComicDocument("test", "book", "1", [Page()], cache);
+        await using var renderer = new PageRenderService(document, aiProcessor: (input, request, token) =>
+        {
+            Assert.True(request.ComicHd);
+            Assert.Equal((201, 300), (input.Width, input.Height));
+            calls++;
+            return ComicPageProcessor.Apply(input, request, token);
+        });
+        var layout = new PageLayoutSettings(800, 1000, FitMode.FitPage, 1, 1.5);
+        var width = layout.GetPixelWidth(252.8);
+        var original = RenderRequest.ForReader(0, width, 377, layout, RenderPriority.Visible);
+        var hd = RenderRequest.ForReader(0, width, 377, layout with { ComicHd = true }, RenderPriority.Prefetch);
+        var plain = await renderer.GetAsync(original, default);
+        var processed = await renderer.GetAsync(hd, default);
+        Assert.Equal((379, 566), (plain.Page.Width, plain.Page.Height));
+        Assert.Equal((379, 566), (processed.Page.Width, processed.Page.Height));
+        Assert.Equal(new PageSize(201, 300), renderer.Snapshot.Pages[0].Size);
+        Assert.True(WpfBitmapAdapter.ToBitmapSource(processed.Page).IsFrozen);
+        var center = (283 * 379 + 189) * 4;
+        Assert.InRange(processed.Page.Pixels[center], (byte)50, (byte)62);
+        Assert.InRange(processed.Page.Pixels[center + 2], (byte)165, (byte)179);
+        var visible = await renderer.GetAsync(hd with { Priority = RenderPriority.Immediate }, default);
+        Assert.Same(processed.Page, visible.Page);
+        Assert.Same(plain.Page, (await renderer.GetAsync(original, default)).Page);
+        Assert.False(renderer.IsCached(hd with { Flags = RenderFlags.Annotations | RenderFlags.AiDenoise }));
+        Assert.False((await renderer.GetAsync(hd with { Purpose = RenderPurpose.Thumbnail }, default)).Request.UsesAi);
+        Assert.False((await renderer.GetAsync(hd with { Region = new PageRegion(0, 0, .5, .5) }, default)).Request.UsesAi);
+        Assert.Equal(1, calls);
+        Assert.Equal(1, downloads);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task ChapterDecodesJpegAndWebPWithoutDownloadingOtherPages(bool webp)
     {
         using var folder = new TestFolder();

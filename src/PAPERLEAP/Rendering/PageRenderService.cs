@@ -8,7 +8,7 @@ public sealed class PageRenderService : IDisposable, IAsyncDisposable
     private const int WidthBucket = 128;
     private const int PriorityCount = 4;
     private readonly IPagedDocument _document;
-    private readonly Func<RenderedPage, CancellationToken, RenderedPage>? _aiProcessor;
+    private readonly Func<RenderedPage, RenderRequest, CancellationToken, RenderedPage>? _aiProcessor;
     private readonly ByteBudgetLruCache<RenderKey, RenderedPage> _cache;
     private readonly ConcurrentDictionary<RenderKey, RenderOperation> _inFlight = new();
     private readonly ConcurrentQueue<RenderOperation>[] _queues;
@@ -21,7 +21,7 @@ public sealed class PageRenderService : IDisposable, IAsyncDisposable
         IPagedDocument document,
         long? cacheBudgetBytes = null,
         int workerCount = 1,
-        Func<RenderedPage, CancellationToken, RenderedPage>? aiProcessor = null)
+        Func<RenderedPage, RenderRequest, CancellationToken, RenderedPage>? aiProcessor = null)
     {
         _aiProcessor = aiProcessor;
         _document = document ?? throw new ArgumentNullException(nameof(document));
@@ -119,7 +119,7 @@ public sealed class PageRenderService : IDisposable, IAsyncDisposable
         RenderKey key,
         CancellationToken cancellationToken)
     {
-        var candidate = new RenderOperation(key, normalized, normalized.AiDenoise || _document.SupportsRenderCancellation);
+        var candidate = new RenderOperation(key, normalized, normalized.UsesAi || _document.SupportsRenderCancellation);
         var operation = _inFlight.GetOrAdd(key, candidate);
         if (ReferenceEquals(operation, candidate))
         {
@@ -199,14 +199,14 @@ public sealed class PageRenderService : IDisposable, IAsyncDisposable
     private static RenderRequest Normalize(RenderRequest request)
     {
         request.Region.Validate();
-        if (request.EnhanceMonochrome || request.AiDenoise)
+        if (request.IsDisplaySized)
         {
-            // A second resample in WPF would soften the enhanced strokes.
+            // A second resample in WPF softens strokes even with the filters off.
             var width = Math.Clamp(request.TargetPixelWidth, 128, 12_288);
             return width == request.TargetPixelWidth ? request : request with { TargetPixelWidth = width };
         }
 
-        const RenderFlags enhancements = RenderFlags.EnhanceMonochrome | RenderFlags.AiDenoise;
+        const RenderFlags enhancements = RenderFlags.EnhanceMonochrome | RenderFlags.AiDenoise | RenderFlags.ComicHd;
         if ((request.Flags & enhancements) != 0 || request.TargetPixelHeight is not null)
         {
             request = request with { Flags = request.Flags & ~enhancements, TargetPixelHeight = null };
@@ -259,12 +259,15 @@ public sealed class PageRenderService : IDisposable, IAsyncDisposable
 
             try
             {
-                var page = await _document.RenderAsync(operation.Request, operation.Token)
-                    .ConfigureAwait(false);
+                // Only the processor can turn a native-size input into the display-size result.
+                var request = operation.Request;
+                var processor = request.UsesAi ? _aiProcessor : null;
+                var input = processor is null ? request : request with { AllowNativeInput = true };
+                var page = await _document.RenderAsync(input, operation.Token).ConfigureAwait(false);
                 operation.Token.ThrowIfCancellationRequested();
-                if (operation.Request.AiDenoise && _aiProcessor is not null)
+                if (processor is not null)
                 {
-                    page = _aiProcessor(page, operation.Token);
+                    page = processor(page, request, operation.Token);
                     operation.Token.ThrowIfCancellationRequested();
                 }
                 _cache.Set(operation.Key, page, GetRetention(operation.Priority));

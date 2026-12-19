@@ -455,7 +455,7 @@ public partial class MainWindow : Window
         {
             // Show a plain preview while opening a book. Only the full pass should
             // initialize DirectML or queue enhanced neighboring pages.
-            var passSettings = settings.AiDenoise && maximumRenderWidth.HasValue ? null : settings;
+            var passSettings = settings.UsesAi && maximumRenderWidth.HasValue ? null : settings;
             if (await _viewModel.RenderVisibleAsync(renderWidths, _viewModel.BeginRenderPass(), passSettings))
             {
                 // Real dimensions may differ from the snapshot placeholder. Correct the
@@ -463,10 +463,10 @@ public partial class MainWindow : Window
                 _layoutRequestVersion++;
                 _immediateLayoutPending = true;
             }
-            if (settings.AiDenoise && SpanDenoiser.Unavailable && !_aiWarningShown)
+            if (settings.UsesAi && ComicPageProcessor.Unavailable(settings.ComicHd) && !_aiWarningShown)
             {
                 _aiWarningShown = true;
-                ShowToast("AI 降噪不可用，已显示原图", 3000);
+                ShowToast("显卡增强不可用，已改用轻量增强", 3000);
             }
         }
         catch (OperationCanceledException)
@@ -489,7 +489,8 @@ public partial class MainWindow : Window
         return new PageLayoutSettings(Math.Max(320, width - inset), Math.Max(320, height - inset),
             _viewModel.FitMode, _viewModel.Zoom, VisualTreeHelper.GetDpi(this).DpiScaleX,
             IsFullScreen: _isFullScreen, EnhanceMonochrome: _viewModel.EnhanceMonochrome,
-            AiDenoise: _viewModel.Enhancement == ImageEnhancement.AiDenoise);
+            AiDenoise: _viewModel.Enhancement == ImageEnhancement.AiDenoise,
+            ComicHd: _viewModel.Enhancement == ImageEnhancement.ComicHd);
     }
 
     private Dictionary<PageSlotViewModel, int> ApplyPageGeometry(
@@ -577,7 +578,7 @@ public partial class MainWindow : Window
         var settings = GetLayoutSettings();
         var sizes = _viewModel.VisiblePages.Select(page => page.PageSize).ToArray();
         var layout = settings.Calculate(sizes);
-        return settings.AiDenoise || layout.Any(size => size.PixelWidth > 896);
+        return settings.UsesAi || layout.Any(size => size.PixelWidth > 896);
     }
 
     private async void Navigate(bool next)
@@ -775,6 +776,7 @@ public partial class MainWindow : Window
             CaptureAndSchedulePreferencesSave();
             ShowToast(_viewModel.Enhancement switch
             {
+                ImageEnhancement.ComicHd => "漫画高清 · 按 H 对比原图",
                 ImageEnhancement.AiDenoise => "AI 降噪 2× · SPANV2",
                 ImageEnhancement.Monochrome => "已开启黑白增强",
                 _ => "已恢复原图"
@@ -1330,7 +1332,7 @@ public partial class MainWindow : Window
             {
                 CloseReaderSettings();
             }
-            else if (key is not (Key.R or Key.C or Key.T or Key.E or Key.I))
+            else if (key is not (Key.R or Key.C or Key.T or Key.E or Key.I or Key.H))
             {
                 return;
             }
@@ -1538,11 +1540,12 @@ public partial class MainWindow : Window
                 ToggleKeepCoverWithFeedback();
                 e.Handled = true;
                 break;
+            case Key.H when modifiers == ModifierKeys.None && _viewModel.HasDocument:
             case Key.I when modifiers == ModifierKeys.None && _viewModel.HasDocument:
                 if (!e.IsRepeat)
                 {
-                    _viewModel.Enhancement = _viewModel.Enhancement == ImageEnhancement.AiDenoise
-                        ? ImageEnhancement.Original : ImageEnhancement.AiDenoise;
+                    var mode = key == Key.H ? ImageEnhancement.ComicHd : ImageEnhancement.AiDenoise;
+                    _viewModel.Enhancement = _viewModel.Enhancement == mode ? ImageEnhancement.Original : mode;
                 }
                 e.Handled = true;
                 break;

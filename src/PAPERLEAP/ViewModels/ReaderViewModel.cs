@@ -7,7 +7,7 @@ using PAPERLEAP.Rendering.Images;
 
 namespace PAPERLEAP.ViewModels;
 
-public enum ImageEnhancement { Original, Monochrome, AiDenoise }
+public enum ImageEnhancement { Original, Monochrome, AiDenoise, ComicHd }
 
 public sealed class ReaderViewModel : ObservableObject, IDisposable
 {
@@ -227,7 +227,7 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
             var workerCount = nextDocument.SupportsConcurrentRendering
                 ? Math.Clamp(Environment.ProcessorCount / 2, 2, 10)
                 : 1;
-            var nextRenderer = new PageRenderService(nextDocument, workerCount: workerCount, aiProcessor: SpanDenoiser.Apply);
+            var nextRenderer = new PageRenderService(nextDocument, workerCount: workerCount, aiProcessor: ComicPageProcessor.Apply);
 
             // Only open an isolated prefetch handle for single-threaded backends that actually
             // benefit from a second handle, and do it lazily in the background so book opening
@@ -242,7 +242,7 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
                         var prefetchDocument = documentFactory();
                         return new PageRenderService(
                             prefetchDocument,
-                            cacheBudgetBytes: 96L * 1024 * 1024, aiProcessor: SpanDenoiser.Apply);
+                            cacheBudgetBytes: 96L * 1024 * 1024, aiProcessor: ComicPageProcessor.Apply);
                     }
                     catch
                     {
@@ -336,6 +336,15 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
         RebuildSpread();
     }
 
+    private RenderRequest VisibleRequest(PageSlotViewModel slot, int width, PageLayoutSettings? layout)
+    {
+        // A fresh slot may not have been measured when navigation checks the prefetch cache.
+        var height = slot.DisplayHeight;
+        if (height <= 0 && layout is not null)
+            height = layout.GetDisplayHeight(VisiblePages.Select(page => page.PageSize).ToArray());
+        return RenderRequest.ForReader(slot.PageIndex, width, height, layout, RenderPriority.Immediate);
+    }
+
     /// <summary>
     /// Synchronously binds already-cached bitmaps directly onto the visible slots before slide
     /// animation begins. Returns true when every visible slot hit synchronously with settled geometry.
@@ -357,8 +366,7 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
 
         foreach (var pair in pixelWidths)
         {
-            var request = RenderRequest.ForReader(pair.Key.PageIndex, pair.Value,
-                pair.Key.DisplayHeight, layoutSettings, RenderPriority.Immediate);
+            var request = VisibleRequest(pair.Key, pair.Value, layoutSettings);
 
             if (localRenderer.TryGetCached(request, out var outcome, recordMiss: false)
                 && outcome is not null
@@ -416,8 +424,7 @@ public sealed class ReaderViewModel : ObservableObject, IDisposable
         {
             var currentIndex = slotIndex++;
             pair.Key.LoadError = null;
-            var request = RenderRequest.ForReader(pair.Key.PageIndex, pair.Value,
-                pair.Key.DisplayHeight, layoutSettings, RenderPriority.Immediate);
+            var request = VisibleRequest(pair.Key, pair.Value, layoutSettings);
 
             // Fast synchronous hit path avoids Task / state-machine allocation completely.
             if (localRenderer.TryGetCached(request, out var cachedOutcome, recordMiss: false)

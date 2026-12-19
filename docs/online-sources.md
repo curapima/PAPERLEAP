@@ -1,4 +1,6 @@
-# 漫画源插件
+# 漫画源插件（旧版 WPF）
+
+本文记录 .NET 版插件接口。当前原生程序使用[独立漫画源插件协议](native-sources.md)。
 
 PAPERLEAP 通过 `IComicSource` 获取在线书目、章节和图片描述，由 `OnlineComicDocument` 接入 `IPagedDocument`，继续使用原有排版、渲染调度和位图缓存。PAPERLEAP 不运行内容后端。
 

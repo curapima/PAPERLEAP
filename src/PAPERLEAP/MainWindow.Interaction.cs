@@ -66,7 +66,8 @@ public partial class MainWindow
             FullScreenMarginSlider.Value = sanitized.FullScreenMarginPercent;
             _viewModel.RightToLeft = sanitized.RightToLeft;
             _viewModel.KeepCoverSingle = sanitized.KeepCoverSingle;
-            _viewModel.Enhancement = sanitized.AiDenoise ? ImageEnhancement.AiDenoise
+            _viewModel.Enhancement = sanitized.ComicHd ? ImageEnhancement.ComicHd
+                : sanitized.AiDenoise ? ImageEnhancement.AiDenoise
                 : sanitized.EnhanceMonochrome ? ImageEnhancement.Monochrome : ImageEnhancement.Original;
             _viewModel.ReaderMode = sanitized.ReaderMode;
             _viewModel.FitMode = sanitized.FitMode;
@@ -139,6 +140,7 @@ public partial class MainWindow
             KeepCoverSingle = _viewModel.KeepCoverSingle,
             EnhanceMonochrome = _viewModel.EnhanceMonochrome,
             AiDenoise = _viewModel.Enhancement == ImageEnhancement.AiDenoise,
+            ComicHd = _viewModel.Enhancement == ImageEnhancement.ComicHd,
             ReaderTheme = _viewModel.Theme,
             FullScreenMarginPercent = FullScreenMarginSlider.Value,
             WindowWidth = bounds.Width >= MinWidth ? bounds.Width : current.WindowWidth,

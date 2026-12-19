@@ -1,20 +1,19 @@
 namespace PAPERLEAP.Domain;
 
-// The visible spread and speculative spreads must use the same geometry, before
-// render-width bucketing. Deriving height from a bucketed bitmap causes cache misses.
+// The visible spread and speculative spreads must round the same layout to device pixels.
 public sealed record PageLayoutSettings(
     double AvailableWidth, double AvailableHeight, FitMode FitMode, double Zoom, double DpiScale,
-    bool IsFullScreen = false, bool EnhanceMonochrome = false, bool AiDenoise = false)
+    bool IsFullScreen = false, bool EnhanceMonochrome = false, bool AiDenoise = false, bool ComicHd = false)
 {
     public const double FullScreenPageGap = 12;
 
-    public int GetPixelWidth(double displayWidth) => EnhanceMonochrome || AiDenoise
-        ? (int)Math.Round(displayWidth * DpiScale)
-        : (int)Math.Ceiling(displayWidth * DpiScale);
+    public bool UsesAi => AiDenoise || ComicHd;
 
-    public PageLayoutSize[] Calculate(IReadOnlyList<PageSize> pages, int? maximumRenderWidth = null)
+    public int GetPixelWidth(double displayWidth) => (int)Math.Round(displayWidth * DpiScale);
+
+    public double GetDisplayHeight(IReadOnlyList<PageSize> pages)
     {
-        if (pages.Count == 0) return [];
+        if (pages.Count == 0) return 0;
         var gap = pages.Count < 2 ? 0 : (IsFullScreen ? FullScreenPageGap : 24d);
         var fittedHeight = (AvailableWidth - gap) / pages.Sum(page => page.AspectRatio);
         var baseHeight = FitMode switch
@@ -23,7 +22,12 @@ public sealed record PageLayoutSettings(
             FitMode.ActualSize => pages.Max(page => page.Height) * 96d / 72d,
             _ => Math.Min(AvailableHeight, fittedHeight)
         };
-        var height = Math.Max(128, baseHeight * Zoom);
+        return Math.Max(128, baseHeight * Zoom);
+    }
+
+    public PageLayoutSize[] Calculate(IReadOnlyList<PageSize> pages, int? maximumRenderWidth = null)
+    {
+        var height = GetDisplayHeight(pages);
         return pages.Select(page =>
         {
             var width = height * page.AspectRatio;

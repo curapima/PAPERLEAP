@@ -11,6 +11,7 @@ public sealed record UserPreferences
     public bool KeepCoverSingle { get; init; } = true;
     public bool EnhanceMonochrome { get; init; }
     public bool AiDenoise { get; init; }
+    public bool ComicHd { get; init; }
     public ReaderTheme ReaderTheme { get; init; } = ReaderTheme.Light;
     public double FullScreenMarginPercent { get; init; }
 
@@ -131,7 +132,7 @@ public sealed class UserPreferencesStore
         {
             if (!File.Exists(path))
             {
-                return new UserPreferences();
+                return new UserPreferences { ComicHd = true };
             }
 
             var loaded = JsonSerializer.Deserialize<UserPreferences>(File.ReadAllText(path), SerializerOptions);

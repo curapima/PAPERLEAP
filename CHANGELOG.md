@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.4 — 2026-12-20
+
+- Check GitHub Releases for stable updates, download in the background and restart to install after verification. Startup checks can be turned off.
+- Switch the Windows x64 application to Go and MyGo Native UI, including local browsing, online discovery, downloads, preferences, gamepad input and the reading window.
+- Keep the original frameless title bar, cover artwork, chapter browser, reading toolbar, progress slider and full-screen controls. The library keeps the current book open for quick return.
+- Preserve existing PAPERLEAP profiles, encrypted chapter indexes and offline pages. External sources now use a [native process protocol](docs/native-sources.md). Compatible v1 .Source.dll plugins can use the optional [.NET 8 adapter](tools/SourceAdapter/README.md).
+- Ship one PAPERLEAP.exe with embedded PDFium, DirectML, ONNX models and notices. The separate ReaderCheck launcher is retired.
+- Fix washed-out blacks, whites and colors on lossy WebP pages, including cached online chapters.
+
+- Add Comic HD for monochrome and color pages. Press H to compare with the original. Existing quality preferences are preserved.
+- Restore soft lettering and lines from source pixels on the local GPU. Limit changes to screentones, sharp edges and color fills, with a lightweight fallback when DirectML is unavailable.
+- Match reading pages to the display's pixel grid in every quality mode to reduce blur from repeated scaling.
+
 ## 0.5.3 — 2026-12-19
 
 - Keep a 12 DIP gap between facing pages in fullscreen, independent of the outer margin slider. Single pages retain the full available width.

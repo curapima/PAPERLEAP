@@ -6,7 +6,7 @@
   <p>
     <a href="https://github.com/curapima/PAPERLEAP/releases/latest"><img src="https://img.shields.io/github/v/release/curapima/PAPERLEAP?style=flat-square&color=ee8f9e" alt="最新版本" /></a>
     <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-86b5cf?style=flat-square" alt="Windows 10 / 11" />
-    <img src="https://img.shields.io/badge/.NET-8-b2a0d4?style=flat-square" alt=".NET 8" />
+    <img src="https://img.shields.io/badge/MyGo-Native-b2a0d4?style=flat-square" alt="MyGo Native" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/Code-MIT-9abfa8?style=flat-square" alt="代码 MIT 许可" /></a>
   </p>
   <p><a href="https://github.com/curapima/PAPERLEAP/releases/latest"><strong>下载最新版</strong></a> · <a href="docs/user-guide.md">使用指南</a> · <a href="CHANGELOG.md">更新记录</a> · <a href="https://github.com/curapima/PAPERLEAP/issues">反馈问题</a></p>
@@ -16,7 +16,7 @@
 
 ## 一打开，就接着读
 
-PAPERLEAP 是一款基于 .NET 8 与 WPF 的 Windows 漫画阅读器。用封面整理收藏，用阅读进度找回故事；单页、双页、日漫右到左阅读与全屏模式，都在同一个轻量界面里。
+PAPERLEAP 是一款基于 Go 与 MyGo Native UI 的 Windows 漫画阅读器。用封面整理收藏，用阅读进度找回故事；单页、双页、日漫右到左阅读与全屏模式，都在同一个轻量界面里。
 
 | 收藏放在本地 | 连载随时续读 | 阅读顺手自然 |
 | :--- | :--- | :--- |
@@ -26,14 +26,16 @@ PAPERLEAP 是一款基于 .NET 8 与 WPF 的 Windows 漫画阅读器。用封面
 
 ## 界面一览
 
-![PAPERLEAP 在线书库](docs/images/library.png)
+![PAPERLEAP 原生双页阅读](docs/images/reader.png)
 
-<p align="center"><sub>实际应用界面 · 截图使用测试书目演示，不包含发行包内置漫画。</sub></p>
+![PAPERLEAP 在线书库](docs/images/native-library.png)
+
+<p align="center"><sub>实际应用界面 · 截图使用测试样书《山海线》和模拟书目。</sub></p>
 
 <details>
 <summary>展开查看章节目录</summary>
 
-![章节目录与下载管理](docs/images/chapters.png)
+![章节目录与下载管理](docs/images/native-chapters.png)
 
 </details>
 
@@ -43,14 +45,16 @@ PAPERLEAP 是一款基于 .NET 8 与 WPF 的 Windows 漫画阅读器。用封面
 2. 运行 **PAPERLEAP.exe**。
 3. 点击「添加书库」选择漫画目录，或打开「在线书库」搜索作品。
 
-**系统要求：Windows 10 / 11，x64。** 发行包内置 .NET 运行时，无需额外安装。当前发行包尚未代码签名。
+以后可直接点击顶部「检查更新」。发现新版时，选择「下载更新」，下载完成后点击「重启并更新」。启动时会自动检查正式版，可在更新面板中关闭。
 
-也可以直接拖入文件，或按 `Ctrl + O` 打开。支持 JPG / JPEG、PNG、BMP、GIF、TIFF，以及 PDF 和 ZIP / CBZ / 7Z 漫画包。
+**系统要求：Windows 10 / 11，x64。** 只需一个 EXE，无需安装 .NET、Go 或 WebView2。当前发行包尚未代码签名。
+
+也可以直接拖入文件，或按 `Ctrl + O` 打开。支持 JPG / JPEG、PNG、WebP、BMP、GIF、TIFF，以及 PDF 和 ZIP / CBZ / 7Z 漫画包。
 
 <details>
 <summary>旧版升级</summary>
 
-PAPERLEAP 原名 ComicAgain。首次启动会从 `%LOCALAPPDATA%\ComicAgain` 导入书库、进度、在线书架及兼容缓存到 `%LOCALAPPDATA%\PAPERLEAP`，保留原始数据且不覆盖新目录已有文件。第三方源插件需要重新编译并安装。详情见[使用指南](docs/user-guide.md)。
+PAPERLEAP 原名 ComicAgain。首次启动会从 `%LOCALAPPDATA%\ComicAgain` 导入书库、进度、在线书架及兼容缓存到 `%LOCALAPPDATA%\PAPERLEAP`，保留原始数据且不覆盖新目录已有文件。原来的 `.Source.dll` 可使用[可选适配工具](tools/SourceAdapter/README.md)包装成独立插件。运行这些插件需要 .NET 8。
 
 </details>
 
@@ -58,12 +62,12 @@ PAPERLEAP 原名 ComicAgain。首次启动会从 `%LOCALAPPDATA%\ComicAgain` 导
 
 浏览封面、搜索漫画、打开章节、收藏到书架；读过的漫画会出现在首页「继续阅读」，无需先收藏。返回书库时保留浏览位置，连读会在同一章节分组内切换到下一章。
 
-- **内置漫画源：** Komiic / 中国区、拷贝漫画、再漫画、包子漫画、漫画柜、MangaBZ、漫画人、DM5 动漫屋、CCC 追漫台、MangaDex。
+- **内置漫画源：** Komiic / 中国区、拷贝漫画、再漫画、包子漫画、漫画柜、MangaBZ、漫画人、DM5 动漫屋、CCC 追漫台、MangaDex、GoDa 漫画、漫客栈、咚漫漫画、WeebCentral 和 Rawkuma。
 - **下载后再读：** 在章节页的「下载与管理」下载本章或本组。已下载页支持续传，离线文件不会被临时缓存自动清理。
 - **账号与设置：** 支持部分漫画源的账号登录或令牌配置，凭据使用 Windows 当前用户加密。
-- **可扩展：** 支持独立漫画源插件，见[插件开发文档](docs/online-sources.md)。
+- **可扩展：** 支持独立漫画源插件，见[插件开发文档](docs/native-sources.md)。
 
-图源可用性受原站、地区、账号权限和限流影响。**漫画堆目前仅保留待恢复入口，不可用。** 各源验证范围见[图源说明](docs/additional-sources.md)，下载和缓存规则见[缓存与账号](docs/online-cache.md)。本项目不附带漫画内容。
+图源可用性受原站、地区、账号权限和限流影响。各源验证范围见[图源说明](docs/additional-sources.md)，下载和缓存规则见[缓存与账号](docs/online-cache.md)。
 
 ## 常用操作
 
@@ -73,8 +77,13 @@ PAPERLEAP 原名 ComicAgain。首次启动会从 `%LOCALAPPDATA%\ComicAgain` 导
 | 下一页 | `Space` / `PageDown` / 滚轮向下 |
 | 上一页 | `Shift + Space` / `PageUp` / 滚轮向上 |
 | 方向翻页 | `←` / `→`，按普通 / 日漫顺序切换 |
+| 目录抽屉 / 快速跳页 | `B` / `G` |
+| 单双页 / 翻页方向 / 封面独立 | `M` / `R` / `C` |
+| 切换适配方式 / 重置缩放 | `F` / `0` |
+| 切换全屏 / 快捷键指南 | `F11` / `F1` |
 | 缩放 | `Ctrl + 滚轮` / `+` / `-` |
-| 滚动放大后的页面 | `Shift + 滚轮` |
+| 切换漫画高清与原图（黑白、彩色） | `H` |
+| 滚动放大后的页面 | `Shift + 滚轮` 横向平移 |
 | 重试失败的在线页面 | `F5` |
 
 全屏时点击中央区域显示或收起工具栏，点击两侧翻页。更多说明见[完整使用指南](docs/user-guide.md)。
@@ -83,29 +92,29 @@ PAPERLEAP 原名 ComicAgain。首次启动会从 `%LOCALAPPDATA%\ComicAgain` 导
 
 ## 开发与构建
 
-需要 Windows 10 / 11 与 .NET 8 SDK。
+开发需要 Windows 10 / 11 x64 和 Go 1.27.3 或更高版本。主程序和测试位于 [src/reader](src/reader/README.md)。Go 模块锁定 MyGo v1.0.0-beta.14。
 
 ```powershell
-git clone https://github.com/curapima/PAPERLEAP.git
-cd PAPERLEAP
-dotnet restore
-dotnet run --project src/PAPERLEAP/PAPERLEAP.csproj
+.\src\reader\test.ps1
+Push-Location src\reader
+go run ./cmd/paperleap
+Pop-Location
 ```
 
-运行测试：`dotnet test`。生成正式交付包：
+正式打包在仓库根目录执行以下命令。
 
 ```powershell
 .\package.ps1
 ```
 
-脚本执行 Release 测试后生成自包含 Windows x64 可执行文件，固定交付路径为 `artifacts/latest/PAPERLEAP.exe`。
+脚本校验原生依赖，执行 Go 测试与 PDFium、DirectML 集成测试，再将 EXE、图标、依赖、模型和许可证合成单个 `artifacts/latest/PAPERLEAP.exe`。可用 `-Go` 指定 go.exe。旧版 WPF 工程保留用于回归对照，独立运行 `dotnet test` 不会更新交付包。
 
 | 文档 | 内容 |
 | :--- | :--- |
 | [使用指南](docs/user-guide.md) | 本地阅读、在线操作、升级与性能细节 |
 | [架构设计](docs/architecture.md) | 渲染、调度与缓存的设计取舍 |
 | [在线书架](docs/online-bookshelf.md) | 收藏、进度与数据持久化 |
-| [漫画源开发](docs/online-sources.md) | 扩展接口与插件打包 |
+| [漫画源开发](docs/native-sources.md) | 扩展接口与插件打包 |
 | [贡献约定](AGENTS.md) | 项目结构、代码风格与验证要求 |
 
 ## 开源与致谢

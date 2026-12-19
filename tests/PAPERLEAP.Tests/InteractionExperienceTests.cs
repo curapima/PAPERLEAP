@@ -23,6 +23,7 @@ public sealed class InteractionExperienceTests
         {
             var store = new UserPreferencesStore(path);
             Assert.False(store.Current.EnhanceMonochrome);
+            Assert.True(store.Current.ComicHd);
             store.Update(_ => new UserPreferences
             {
                 ReaderMode = ReaderMode.SinglePage,
@@ -47,6 +48,7 @@ public sealed class InteractionExperienceTests
             Assert.False(reloaded.Current.RightToLeft);
             Assert.False(reloaded.Current.KeepCoverSingle);
             Assert.True(reloaded.Current.EnhanceMonochrome);
+            Assert.False(reloaded.Current.ComicHd);
             Assert.Equal(ReaderTheme.Dark, reloaded.Current.ReaderTheme);
             Assert.Equal(4.5, reloaded.Current.FullScreenMarginPercent);
             Assert.True(reloaded.Current.ChapterDescending);
@@ -226,6 +228,13 @@ public sealed class InteractionExperienceTests
                 var enhancement = (ComboBox)window.FindName("EnhancementCombo");
                 await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Loaded);
                 Assert.Equal(0, enhancement.SelectedIndex);
+                PressKey(Key.H);
+                Assert.Equal(ImageEnhancement.ComicHd, reader.Enhancement);
+                Assert.Same(cover, reader.VisiblePages.Single());
+                PressKey(Key.H);
+                Assert.Equal(ImageEnhancement.Original, reader.Enhancement);
+                enhancement.SelectedIndex = 3;
+                Assert.Equal(ImageEnhancement.ComicHd, reader.Enhancement);
                 enhancement.SelectedIndex = 2;
                 Assert.Equal(ImageEnhancement.AiDenoise, reader.Enhancement);
                 enhancement.SelectedIndex = 0;
@@ -286,6 +295,9 @@ public sealed class InteractionExperienceTests
                 var margin = (Slider)window.FindName("FullScreenMarginSlider");
                 margin.Value = 7.5;
                 Assert.Equal(new Thickness(12, 0, 0, 0), window.Resources["ReaderSpreadGap"]);
+                Assert.Equal(new Thickness(60), host.Margin);
+                PressKey(Key.H);
+                Assert.Equal(ImageEnhancement.ComicHd, reader.Enhancement);
                 Assert.Equal(new Thickness(60), host.Margin);
                 PressKey(Key.I);
                 Assert.Equal(ImageEnhancement.AiDenoise, reader.Enhancement);

@@ -71,6 +71,11 @@ internal static class FastImageDecoder
         CancellationToken cancellationToken)
     {
         var (fullWidth, fullHeight, outputWidth, outputHeight) = ComputeTargetDimensions(pageSize, request);
+        if (request.UseNativeImage((int)pageSize.Width, (int)pageSize.Height, outputWidth, outputHeight))
+        {
+            fullWidth = (int)pageSize.Width;
+            fullHeight = (int)pageSize.Height;
+        }
 
         var bitmap = new BitmapImage();
         bitmap.BeginInit();
@@ -243,6 +248,11 @@ internal static class FastImageDecoder
                 MaxFullPageDimension);
             var targetHeight = Math.Max(1, request.ResolvePixelHeight(
                 (int)Math.Ceiling(targetWidth * (double)cropHeight / cropWidth)));
+            if (request.UseNativeImage(info.Width, info.Height, targetWidth, targetHeight))
+            {
+                targetWidth = info.Width;
+                targetHeight = info.Height;
+            }
             if ((long)targetWidth * targetHeight > MaxRenderPixels)
             {
                 var scale = Math.Sqrt(MaxRenderPixels / (double)((long)targetWidth * targetHeight));

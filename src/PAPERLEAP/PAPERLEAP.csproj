@@ -14,6 +14,7 @@
   <ItemGroup>
     <Resource Include="Assets\app.ico" />
     <EmbeddedResource Include="Assets\spanv2-denoise.onnx" LogicalName="spanv2-denoise.onnx" />
+    <EmbeddedResource Include="Assets\comic-hd.onnx" LogicalName="comic-hd.onnx" />
     <Resource Include="Assets\app-icon.png" />
     <EmbeddedResource Include="..\..\LICENSE;..\..\THIRD-PARTY-NOTICES.md" LogicalName="%(Filename)%(Extension)" />
     <EmbeddedResource Include="..\..\licenses\**\*" LogicalName="licenses/%(RecursiveDir)%(Filename)%(Extension)" />

@@ -2,6 +2,8 @@
 
 PAPERLEAP source code is licensed under MIT. Bundled dependencies retain their own licenses and copyright notices.
 
+The native Windows release bundles Go, MyGo and the Go modules listed in `src/reader/go.mod`, together with PDFium, ONNX Runtime, DirectML and the image enhancement models. The build includes dependency licenses and notices in the executable as `NOTICES.txt`. PDFiumCore, SharpCompress, SkiaSharp, AngleSharp and the .NET runtime below apply to the legacy WPF build.
+
 | Component | Version | License / included notice |
 | --- | --- | --- |
 | PDFiumCore | 153.0.7999 | Apache-2.0; `licenses/PDFiumCore.txt` |
