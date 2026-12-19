@@ -1182,17 +1182,16 @@
             </Border.Effect>
             <StackPanel>
               <TextBlock Text="阅读设置" FontWeight="SemiBold" FontSize="15" />
-              <TextBlock Text="全屏留白" Margin="0,16,0,7" Foreground="{StaticResource SecondaryText}" />
-              <Border Padding="2" Background="#EFEFEF" CornerRadius="9">
-                <UniformGrid Rows="1">
-                  <RadioButton x:Name="NoMarginOption" GroupName="FullScreenMargin" Content="无"
-                               Style="{StaticResource SegmentButton}" Click="FullScreenMargin_Click" />
-                  <RadioButton x:Name="SmallMarginOption" GroupName="FullScreenMargin" Content="少量"
-                               Style="{StaticResource SegmentButton}" Click="FullScreenMargin_Click" />
-                  <RadioButton x:Name="StandardMarginOption" GroupName="FullScreenMargin" Content="标准"
-                               Style="{StaticResource SegmentButton}" Click="FullScreenMargin_Click" />
-                </UniformGrid>
-              </Border>
+              <Grid Margin="0,16,0,6">
+                <TextBlock Text="全屏留白" Foreground="{StaticResource SecondaryText}" />
+                <TextBlock HorizontalAlignment="Right" FontWeight="SemiBold"
+                           Text="{Binding ElementName=FullScreenMarginSlider, Path=Value, StringFormat={}{0:0.#}%}" />
+              </Grid>
+              <Slider x:Name="FullScreenMarginSlider" Minimum="0" Maximum="15"
+                      TickFrequency="0.5" SmallChange="0.5" LargeChange="2" IsSnapToTickEnabled="True"
+                      IsMoveToPointEnabled="True" AutomationProperties.Name="全屏留白百分比"
+                      ToolTip="按屏幕高度设置每侧留白，使用左右键微调"
+                      ValueChanged="FullScreenMarginSlider_ValueChanged" />
               <TextBlock Text="阅读背景" Margin="0,16,0,7" Foreground="{StaticResource SecondaryText}" />
               <Border Padding="2" Background="#EFEFEF" CornerRadius="9">
                 <UniformGrid Rows="1">

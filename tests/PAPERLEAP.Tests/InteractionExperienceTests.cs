@@ -31,7 +31,7 @@ public sealed class InteractionExperienceTests
                 KeepCoverSingle = false,
                 EnhanceMonochrome = true,
                 ReaderTheme = ReaderTheme.Dark,
-                FullScreenMargin = FullScreenMargin.Small,
+                FullScreenMarginPercent = 4.5,
                 ChapterDescending = true,
                 WindowWidth = 1440,
                 WindowHeight = 900,
@@ -48,7 +48,7 @@ public sealed class InteractionExperienceTests
             Assert.False(reloaded.Current.KeepCoverSingle);
             Assert.True(reloaded.Current.EnhanceMonochrome);
             Assert.Equal(ReaderTheme.Dark, reloaded.Current.ReaderTheme);
-            Assert.Equal(FullScreenMargin.Small, reloaded.Current.FullScreenMargin);
+            Assert.Equal(4.5, reloaded.Current.FullScreenMarginPercent);
             Assert.True(reloaded.Current.ChapterDescending);
             Assert.Equal(1440, reloaded.Current.WindowWidth);
             Assert.Equal(900, reloaded.Current.WindowHeight);
@@ -60,7 +60,7 @@ public sealed class InteractionExperienceTests
                 ReaderMode = (ReaderMode)999,
                 FitMode = (FitMode)999,
                 ReaderTheme = (ReaderTheme)999,
-                FullScreenMargin = (FullScreenMargin)999,
+                FullScreenMarginPercent = 999,
                 WindowWidth = 120,
                 WindowHeight = double.NaN,
                 WindowLeft = double.PositiveInfinity
@@ -68,7 +68,14 @@ public sealed class InteractionExperienceTests
             Assert.Equal(ReaderMode.DoublePage, sanitized.ReaderMode);
             Assert.Equal(FitMode.FitPage, sanitized.FitMode);
             Assert.Equal(ReaderTheme.Light, sanitized.ReaderTheme);
-            Assert.Equal(FullScreenMargin.None, sanitized.FullScreenMargin);
+            Assert.Equal(15, sanitized.FullScreenMarginPercent);
+            File.WriteAllText(path, """{"FullScreenMargin":"Standard","RightToLeft":false}""");
+            var migrated = new UserPreferencesStore(path);
+            Assert.Equal(3, migrated.Current.FullScreenMarginPercent);
+            Assert.False(migrated.Current.RightToLeft);
+            migrated.Update(current => current with { FullScreenMarginPercent = 0 });
+            migrated.Save();
+            Assert.Equal(0, new UserPreferencesStore(path).Current.FullScreenMarginPercent);
             Assert.Null(sanitized.WindowWidth);
             Assert.Null(sanitized.WindowHeight);
             Assert.Null(sanitized.WindowLeft);
@@ -273,14 +280,18 @@ public sealed class InteractionExperienceTests
                 Assert.Equal(new Thickness(0), host.Margin);
                 Invoke(window, "ReaderSettingsButton_Click", window, new RoutedEventArgs());
                 Assert.Equal(Visibility.Visible, settings.Visibility);
-                var margin = (RadioButton)window.FindName("StandardMarginOption");
-                margin.IsChecked = true;
-                Invoke(window, "FullScreenMargin_Click", margin, new RoutedEventArgs());
-                Assert.Equal(new Thickness(28), host.Margin);
+                var viewport = (ScrollViewer)window.FindName("ReaderScrollViewer");
+                viewport.Measure(new Size(1200, 800));
+                viewport.Arrange(new Rect(0, 0, 1200, 800));
+                var margin = (Slider)window.FindName("FullScreenMarginSlider");
+                margin.Value = 7.5;
+                Assert.Equal(new Thickness(60), host.Margin);
                 PressKey(Key.I);
                 Assert.Equal(ImageEnhancement.AiDenoise, reader.Enhancement);
-                Assert.Equal(new Thickness(28), host.Margin);
+                Assert.Equal(new Thickness(60), host.Margin);
                 PressKey(Key.I);
+                margin.Value = 0;
+                Assert.Equal(new Thickness(0), host.Margin);
                 PressKey(Key.Escape);
                 Assert.Equal(Visibility.Collapsed, settings.Visibility);
                 Assert.Equal(Visibility.Visible, fsLeft.Visibility);

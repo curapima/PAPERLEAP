@@ -3,13 +3,6 @@ using System.Text.Json.Serialization;
 
 namespace PAPERLEAP.Domain;
 
-public enum FullScreenMargin
-{
-    None,
-    Small,
-    Standard
-}
-
 public sealed record UserPreferences
 {
     public ReaderMode ReaderMode { get; init; } = ReaderMode.DoublePage;
@@ -19,7 +12,13 @@ public sealed record UserPreferences
     public bool EnhanceMonochrome { get; init; }
     public bool AiDenoise { get; init; }
     public ReaderTheme ReaderTheme { get; init; } = ReaderTheme.Light;
-    public FullScreenMargin FullScreenMargin { get; init; }
+    public double FullScreenMarginPercent { get; init; }
+
+    // Older releases stored fixed insets of 12 and 28 DIPs.
+    [JsonPropertyName("FullScreenMargin")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LegacyFullScreenMargin { get; init; }
+
     public bool ChapterDescending { get; init; }
     public double? WindowWidth { get; init; }
     public double? WindowHeight { get; init; }
@@ -42,7 +41,14 @@ public sealed record UserPreferences
             ReaderMode = readerMode,
             FitMode = fitMode,
             ReaderTheme = theme,
-            FullScreenMargin = Enum.IsDefined(FullScreenMargin) ? FullScreenMargin : FullScreenMargin.None,
+            FullScreenMarginPercent = LegacyFullScreenMargin switch
+            {
+                "Small" => 1.5,
+                "Standard" => 3,
+                _ => double.IsFinite(FullScreenMarginPercent)
+                    ? Math.Round(Math.Clamp(FullScreenMarginPercent, 0, 15) * 2) / 2 : 0
+            },
+            LegacyFullScreenMargin = null,
             WindowWidth = width,
             WindowHeight = height,
             WindowLeft = left,

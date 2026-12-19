@@ -1742,7 +1742,11 @@ public partial class MainWindow : Window
         _libraryScrollTarget = GetActiveLibraryScrollViewer().VerticalOffset;
     }
 
-    private void ReaderViewport_SizeChanged(object sender, SizeChangedEventArgs e) => ScheduleLayout();
+    private void ReaderViewport_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (_isFullScreen) ReaderHost.Margin = new Thickness(FullScreenInset);
+        ScheduleLayout();
+    }
 
     private void Window_Drop(object sender, DragEventArgs e)
     {

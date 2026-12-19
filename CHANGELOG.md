@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.2 — 2026-12-19
+
+- Restore the fullscreen margin slider (0–15% in 0.5 percentage point steps) with live resizing and migration from the three presets.
+- Keep the selected margin when switching between original, monochrome sharpening and AI 2× denoising.
+
 ## 0.5.1 — 2026-12-19
 
 - Restore reading settings with three saved fullscreen margins alongside AI 2× denoising and monochrome sharpening.

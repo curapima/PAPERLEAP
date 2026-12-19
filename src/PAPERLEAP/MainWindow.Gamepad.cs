@@ -99,6 +99,10 @@ public partial class MainWindow
         if (ReaderSettingsOverlay.Visibility == Visibility.Visible)
         {
             if (command == GamepadCommand.Back) CloseReaderSettings();
+            else if (FullScreenMarginSlider.IsKeyboardFocusWithin && command is GamepadCommand.Left or GamepadCommand.Right)
+            {
+                FullScreenMarginSlider.Value += (command == GamepadCommand.Left ? -1 : 1) * FullScreenMarginSlider.SmallChange;
+            }
             else if (command == GamepadCommand.Confirm) ConfirmGamepadFocus();
             else if (command is GamepadCommand.Left or GamepadCommand.Right or GamepadCommand.Up or GamepadCommand.Down)
                 MoveGamepadFocus(command);

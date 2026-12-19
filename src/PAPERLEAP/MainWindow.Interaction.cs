@@ -63,9 +63,7 @@ public partial class MainWindow
         _applyingPreferences = true;
         try
         {
-            NoMarginOption.IsChecked = sanitized.FullScreenMargin == FullScreenMargin.None;
-            SmallMarginOption.IsChecked = sanitized.FullScreenMargin == FullScreenMargin.Small;
-            StandardMarginOption.IsChecked = sanitized.FullScreenMargin == FullScreenMargin.Standard;
+            FullScreenMarginSlider.Value = sanitized.FullScreenMarginPercent;
             _viewModel.RightToLeft = sanitized.RightToLeft;
             _viewModel.KeepCoverSingle = sanitized.KeepCoverSingle;
             _viewModel.Enhancement = sanitized.AiDenoise ? ImageEnhancement.AiDenoise
@@ -142,7 +140,7 @@ public partial class MainWindow
             EnhanceMonochrome = _viewModel.EnhanceMonochrome,
             AiDenoise = _viewModel.Enhancement == ImageEnhancement.AiDenoise,
             ReaderTheme = _viewModel.Theme,
-            FullScreenMargin = SelectedFullScreenMargin,
+            FullScreenMarginPercent = FullScreenMarginSlider.Value,
             WindowWidth = bounds.Width >= MinWidth ? bounds.Width : current.WindowWidth,
             WindowHeight = bounds.Height >= MinHeight ? bounds.Height : current.WindowHeight,
             WindowLeft = double.IsFinite(bounds.Left) ? bounds.Left : current.WindowLeft,
@@ -233,23 +231,25 @@ public partial class MainWindow
             SepiaOption.IsChecked == true ? ReaderTheme.Sepia : ReaderTheme.Light, notify: false);
     }
 
-    private FullScreenMargin SelectedFullScreenMargin =>
-        StandardMarginOption.IsChecked == true ? FullScreenMargin.Standard :
-        SmallMarginOption.IsChecked == true ? FullScreenMargin.Small : FullScreenMargin.None;
-
-    private double FullScreenInset => SelectedFullScreenMargin switch
+    private double FullScreenInset
     {
-        FullScreenMargin.Standard => 28,
-        FullScreenMargin.Small => 12,
-        _ => 0
-    };
+        get
+        {
+            var dpi = VisualTreeHelper.GetDpi(ReaderScrollViewer).DpiScaleY;
+            var pixels = ReaderScrollViewer.ActualHeight * dpi * FullScreenMarginSlider.Value / 100;
+            return Math.Round(pixels) / dpi;
+        }
+    }
 
-    private void FullScreenMargin_Click(object sender, RoutedEventArgs e)
+    private void FullScreenMarginSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
+        if (_applyingPreferences || !IsInitialized) return;
         if (_isFullScreen)
         {
             FinishSlideAnimation();
             ReaderHost.Margin = new Thickness(FullScreenInset);
+            // Resize the current bitmaps immediately and debounce expensive re-rendering.
+            ApplyPageGeometry(GetLayoutSettings());
             ScheduleLayout();
         }
         CaptureAndSchedulePreferencesSave();
@@ -260,9 +260,7 @@ public partial class MainWindow
         CloseReaderDrawer();
         CloseJumpPageOverlay();
         ReaderSettingsOverlay.Visibility = Visibility.Visible;
-        var selected = StandardMarginOption.IsChecked == true ? StandardMarginOption :
-            SmallMarginOption.IsChecked == true ? SmallMarginOption : NoMarginOption;
-        selected.Focus();
+        FullScreenMarginSlider.Focus();
     }
 
     private void ReaderSettingsBackdrop_Click(object sender, MouseButtonEventArgs e)
