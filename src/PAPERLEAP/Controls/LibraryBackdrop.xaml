@@ -8,10 +8,10 @@
     <Border>
       <Border.Background>
         <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-          <GradientStop Color="#A6F8F8F8" Offset="0" />
-          <GradientStop Color="#24F8F8F8" Offset="0.32" />
-          <GradientStop Color="#6BF8F8F8" Offset="0.72" />
-          <GradientStop Color="#FFF8F8F8" Offset="1" />
+          <GradientStop Color="#78F8F8F8" Offset="0" />
+          <GradientStop Color="#12F8F8F8" Offset="0.32" />
+          <GradientStop Color="#86F8F8F8" Offset="0.62" />
+          <GradientStop Color="#5CF8F8F8" Offset="1" />
         </LinearGradientBrush>
       </Border.Background>
     </Border>
@@ -19,8 +19,8 @@
       <Border.Background>
         <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
           <GradientStop Color="#92F8F8F8" Offset="0" />
-          <GradientStop Color="#32F8F8F8" Offset="0.48" />
-          <GradientStop Color="#16F8F8F8" Offset="1" />
+          <GradientStop Color="#24F8F8F8" Offset="0.40" />
+          <GradientStop Color="#08F8F8F8" Offset="1" />
         </LinearGradientBrush>
       </Border.Background>
     </Border>

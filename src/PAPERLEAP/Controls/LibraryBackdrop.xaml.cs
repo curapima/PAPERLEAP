@@ -108,7 +108,7 @@ public partial class LibraryBackdrop : UserControl
             var sameCover = ReferenceEquals(cover, _displayed);
             if (sameCover && (cover is null || size == _displayedSize)) return;
             var image = cover is null ? null :
-                await Task.Run(() => CoverHalftone.Render(cover, size, token), token);
+                await Task.Run(() => CoverVinyl.Render(cover, size, token), token);
             token.ThrowIfCancellationRequested();
             _displayed = cover;
             _displayedSize = size;
