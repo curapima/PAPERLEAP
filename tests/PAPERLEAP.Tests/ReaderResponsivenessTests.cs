@@ -264,16 +264,16 @@ public sealed class ReaderResponsivenessTests
 
     [Theory]
     [InlineData(1440, 900, 2, 900)]
-    [InlineData(1000, 900, 1.25, 750)]
-    [InlineData(1001, 900, 1, 750.75)]
-    public void FullScreenFit_UsesEntireLimitingDimension(double width, double height, double dpi, double expectedHeight)
+    [InlineData(1000, 900, 1.25, 741)]
+    [InlineData(1001, 900, 1, 741.75)]
+    public void FullScreenFit_ReservesGapOnlyBetweenPages(double width, double height, double dpi, double expectedHeight)
     {
         var settings = new PageLayoutSettings(width, height, FitMode.FitPage, 1, dpi, IsFullScreen: true);
         var page = new PageSize(600, 900);
         Assert.Equal(height, settings.Calculate([page])[0].Height);
         var spread = settings.Calculate([page, page]);
         Assert.All(spread, size => Assert.Equal(expectedHeight, size.Height, 6));
-        Assert.True(spread.Sum(size => size.Width) <= width);
+        Assert.True(spread.Sum(size => size.Width) + 12 <= width);
     }
 
     [Theory]

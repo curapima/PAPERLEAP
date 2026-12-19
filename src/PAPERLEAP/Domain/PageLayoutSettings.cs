@@ -6,6 +6,8 @@ public sealed record PageLayoutSettings(
     double AvailableWidth, double AvailableHeight, FitMode FitMode, double Zoom, double DpiScale,
     bool IsFullScreen = false, bool EnhanceMonochrome = false, bool AiDenoise = false)
 {
+    public const double FullScreenPageGap = 12;
+
     public int GetPixelWidth(double displayWidth) => EnhanceMonochrome || AiDenoise
         ? (int)Math.Round(displayWidth * DpiScale)
         : (int)Math.Ceiling(displayWidth * DpiScale);
@@ -13,7 +15,7 @@ public sealed record PageLayoutSettings(
     public PageLayoutSize[] Calculate(IReadOnlyList<PageSize> pages, int? maximumRenderWidth = null)
     {
         if (pages.Count == 0) return [];
-        var gap = !IsFullScreen && pages.Count > 1 ? 24d : 0;
+        var gap = pages.Count < 2 ? 0 : (IsFullScreen ? FullScreenPageGap : 24d);
         var fittedHeight = (AvailableWidth - gap) / pages.Sum(page => page.AspectRatio);
         var baseHeight = FitMode switch
         {

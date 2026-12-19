@@ -1075,6 +1075,7 @@ public partial class MainWindow : Window
         var entering = !_isFullScreen;
         WindowEdge.BorderThickness = new Thickness(entering ? 0 : 1);
         ReaderHost.Margin = new Thickness(entering ? FullScreenInset : 12);
+        Resources["ReaderSpreadGap"] = new Thickness(entering ? PageLayoutSettings.FullScreenPageGap : 0, 0, 0, 0);
         Resources["ReaderPageMargin"] = new Thickness(entering ? 0 : 6);
         Resources["ReaderPageBorderThickness"] = new Thickness(entering ? 0 : 1);
         if (!_isFullScreen)

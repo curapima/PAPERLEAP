@@ -40,6 +40,14 @@
 
   <Window.Resources>
     <BooleanToVisibilityConverter x:Key="VisibleWhenTrue" />
+    <Thickness x:Key="ReaderSpreadGap">0</Thickness>
+    <Style x:Key="ReaderPageContainer" TargetType="ContentPresenter">
+      <Style.Triggers>
+        <Trigger Property="ItemsControl.AlternationIndex" Value="1">
+          <Setter Property="Margin" Value="{DynamicResource ReaderSpreadGap}" />
+        </Trigger>
+      </Style.Triggers>
+    </Style>
     <Thickness x:Key="ReaderPageMargin">6</Thickness>
     <Thickness x:Key="ReaderPageBorderThickness">1</Thickness>
     <SolidColorBrush x:Key="ReaderCanvasBrush" Color="#FFFFFF" />
@@ -602,6 +610,7 @@
                           ItemsSource="{Binding VisiblePages}"
                           HorizontalAlignment="Center"
                           VerticalAlignment="Center"
+                          AlternationCount="2" ItemContainerStyle="{StaticResource ReaderPageContainer}"
                           ItemsPanel="{StaticResource HorizontalPagesPanel}"
                           ItemTemplate="{StaticResource ReaderPageTemplate}">
               <ItemsControl.RenderTransform>
@@ -622,6 +631,7 @@
                         HorizontalAlignment="Center"
                         VerticalAlignment="Center"
                         Visibility="Collapsed"
+                        AlternationCount="2" ItemContainerStyle="{StaticResource ReaderPageContainer}"
                         ItemsPanel="{StaticResource HorizontalPagesPanel}"
                         ItemTemplate="{StaticResource ReaderPageTemplate}">
             <ItemsControl.RenderTransform>

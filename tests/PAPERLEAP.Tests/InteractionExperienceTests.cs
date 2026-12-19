@@ -285,6 +285,7 @@ public sealed class InteractionExperienceTests
                 viewport.Arrange(new Rect(0, 0, 1200, 800));
                 var margin = (Slider)window.FindName("FullScreenMarginSlider");
                 margin.Value = 7.5;
+                Assert.Equal(new Thickness(12, 0, 0, 0), window.Resources["ReaderSpreadGap"]);
                 Assert.Equal(new Thickness(60), host.Margin);
                 PressKey(Key.I);
                 Assert.Equal(ImageEnhancement.AiDenoise, reader.Enhancement);
@@ -302,6 +303,7 @@ public sealed class InteractionExperienceTests
                 Invoke(window, "ToggleFullScreen");
                 Assert.Equal(Visibility.Collapsed, fsLeft.Visibility);
                 Assert.Equal(new Thickness(12), host.Margin);
+                Assert.Equal(new Thickness(0), window.Resources["ReaderSpreadGap"]);
             }
             finally
             {

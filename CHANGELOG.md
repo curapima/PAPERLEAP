@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.3 — 2026-12-19
+
+- Keep a 12 DIP gap between facing pages in fullscreen, independent of the outer margin slider. Single pages retain the full available width.
+
 ## 0.5.2 — 2026-12-19
 
 - Restore the fullscreen margin slider (0–15% in 0.5 percentage point steps) with live resizing and migration from the three presets.
