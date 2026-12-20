@@ -198,7 +198,9 @@ func (v *viewer) button(label, tip string, width int, active func() bool, click 
 	b := ui.Row().Style(s.Width(width), s.Height(32), s.Align(s.Center), s.Justify(s.Center), s.Gap(6), s.Radius(8), s.NoShrink(true),
 		s.Cursor(s.CursorPointer), s.NoWrap(true), s.FocusVisible(s.BorderColor(mint), s.BorderWidth(1)),
 		s.Dynamic(func() s.Attr {
-			v.revision.Get()
+			if active != nil {
+				v.revision.Get()
+			}
 			if active != nil && active() {
 				return s.Of(s.Background(selected), s.TextColor(mint))
 			}
@@ -267,7 +269,7 @@ func (v *viewer) header() {
 		toolbarDivider()
 		v.iconButton("缩小", "缩小（−）", "minus", func() { v.zoomAt(1/1.15, 0, 0) })
 		v.button("重置缩放", "重置缩放至 100%（0）", 54, nil, v.resetZoom).Children(func() {
-			ui.Text(func() string { v.revision.Get(); return fmt.Sprintf("%.0f%%", 100*v.layout.Zoom) }).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(dim))
+			ui.Text(func() string { v.readingRevision.Get(); return fmt.Sprintf("%.0f%%", 100*v.layout.Zoom) }).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(dim))
 		})
 		v.iconButton("放大", "放大（+）", "plus", func() { v.zoomAt(1.15, 0, 0) })
 		toolbarDivider()
@@ -282,7 +284,7 @@ func (v *viewer) header() {
 func toolbarDivider() { space(10); divider(); space(10) }
 
 func (v *viewer) pageLabel() string {
-	v.revision.Get()
+	v.readingRevision.Get()
 	count := v.count()
 	if count == 0 {
 		return "— / —"
@@ -294,7 +296,7 @@ func (v *viewer) pageLabel() string {
 	return fmt.Sprintf("%d / %d", v.anchor+1, count)
 }
 func (v *viewer) metrics() string {
-	v.revision.Get()
+	v.readingRevision.Get()
 	if v.fallback != "" {
 		return v.fallback
 	}
@@ -432,18 +434,53 @@ func (v *viewer) pageAt(x float32) int {
 	}
 	return min(v.count()-1, max(0, int(math.RoundToEven(1+float64(ratio)*float64(v.count()-1)))-1))
 }
+func (v *viewer) cancelScrub() {
+	if v.scrubTimer != nil {
+		v.scrubTimer.Stop()
+		v.scrubTimer = nil
+	}
+}
+
 func (v *viewer) scrub(ev ui.PointerEvent) {
-	if ev.Button != 0 {
+	if ev.Button != 0 || v.count() == 0 {
 		return
 	}
-	switch ev.Kind {
-	case ui.PointerPress:
+	if ev.Kind == ui.PointerPress {
 		v.scrubbing = true
-	case ui.PointerRelease, ui.PointerCancel:
-		v.scrubbing = false
+		v.stopCoast()
+		v.slide = pageSlide{}
 	}
-	if v.scrubbing {
-		v.jump(v.pageAt(ev.X))
+	if !v.scrubbing {
+		return
+	}
+	// Update the thumb immediately but wait for a brief pause before doing
+	// any I/O. A click or release always commits the last position now.
+	if ev.Kind != ui.PointerCancel {
+		target := v.layout.Order.Spread(v.pageAt(ev.X), v.count()).Anchor
+		if target != v.anchor {
+			if v.scrubTimer == nil {
+				v.session.Suspend()
+			}
+			v.cancelScrub()
+			v.anchor = target
+			v.turnID++
+			id := v.turnID
+			v.scrubTimer = time.AfterFunc(55*time.Millisecond, func() {
+				v.post(func() {
+					if v.turnID == id && v.scrubbing && v.scrubTimer != nil {
+						v.render(v.anchor < v.surface.Anchor, true)
+					}
+				})
+			})
+			v.track.Repaint()
+			v.readingRevision.Set(v.readingRevision.Peek() + 1)
+		}
+	}
+	if ev.Kind == ui.PointerRelease || ev.Kind == ui.PointerCancel {
+		if v.scrubTimer != nil {
+			v.render(v.anchor < v.surface.Anchor, true)
+		}
+		v.scrubbing = false
 	}
 }
 

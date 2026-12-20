@@ -9,8 +9,7 @@ import (
 	"math"
 	"path/filepath"
 	"sync"
-
-	"golang.org/x/image/draw"
+	"sync/atomic"
 )
 
 const (
@@ -24,7 +23,10 @@ const (
 // context internally. HD produces a signed correction centered at 128,
 // whereas the denoiser produces absolute luminance.
 type tileRunner interface {
-	run(input, output []byte) error
+	// Buffers belong to the runner. Only restore may use them, under
+	// inferenceGate and before Close. Each run overwrites the full output.
+	buffers() (input, output []byte)
+	run() error
 	Close() error
 }
 
@@ -134,8 +136,7 @@ func (a *AI) Process(ctx context.Context, src *image.RGBA, req Request) (*image.
 			return src, nil
 		}
 		dst := image.NewRGBA(bounds)
-		draw.ApproxBiLinear.Scale(dst, bounds, src, src.Bounds(), draw.Src, nil)
-		return dst, ctx.Err()
+		return dst, scaleImage(ctx, dst, bounds, src)
 	}
 
 	luma, err := a.restore(ctx, gray, req.HD())
@@ -146,9 +147,17 @@ func (a *AI) Process(ctx context.Context, src *image.RGBA, req Request) (*image.
 	if fallback {
 		luma = gray
 	}
+	// A grayscale denoised page has no color channels to restore. Expand
+	// directly into the final buffer without allocating a resized gray page.
+	if !fallback && !color && !req.HD() {
+		dst := image.NewRGBA(bounds)
+		return dst, scaleImage(ctx, dst, bounds, luma)
+	}
 	if luma.Rect != bounds {
 		scaled := image.NewGray(bounds)
-		draw.ApproxBiLinear.Scale(scaled, bounds, luma, luma.Rect, draw.Src, nil)
+		if err := scaleGray(ctx, scaled, luma); err != nil {
+			return nil, err
+		}
 		luma = scaled
 	}
 	if fallback {
@@ -162,14 +171,12 @@ func (a *AI) Process(ctx context.Context, src *image.RGBA, req Request) (*image.
 	dst := image.NewRGBA(bounds)
 	correction := req.HD() && !fallback
 	if !color && !correction {
-		draw.Draw(dst, bounds, luma, image.Point{}, draw.Src)
-	} else {
-		draw.ApproxBiLinear.Scale(dst, bounds, src, src.Bounds(), draw.Src, nil)
-		if err := aiApplyLuma(ctx, dst.Pix, luma.Pix, correction); err != nil {
-			return nil, err
-		}
+		return dst, copyToRGBA(ctx, dst, luma, image.Point{})
 	}
-	return dst, ctx.Err()
+	if err := scaleImage(ctx, dst, bounds, src); err != nil {
+		return nil, err
+	}
+	return dst, aiApplyLuma(ctx, dst.Pix, luma.Pix, correction)
 }
 
 func aiLuma(r, g, b int) int { return (77*r + 150*g + 29*b + 128) >> 8 }
@@ -180,49 +187,73 @@ func aiReadLuma(ctx context.Context, src *image.RGBA, monochromeOnly bool) (*ima
 		return nil, false, ErrInvalid
 	}
 	gray := image.NewGray(image.Rect(0, 0, w, h))
-	color, marks := false, 0
-	for y := 0; y < h; y++ {
-		if y%64 == 0 && ctx.Err() != nil {
-			return nil, false, ctx.Err()
-		}
-		for x := 0; x < w; x++ {
-			i := y*src.Stride + x*4
-			p := src.Pix[i : i+4]
-			r, g, b, a := int(p[0]), int(p[1]), int(p[2]), int(p[3])
-			color = color || r != g || b != g || a != 255
-			// Tolerate a small colored stamp or page number.
-			if monochromeOnly && (a != 255 || r-g > 10 || g-r > 10 || b-g > 10 || g-b > 10) {
-				marks++
-				if marks > len(gray.Pix)/100 {
-					return nil, true, nil
-				}
+	var color atomic.Bool
+	var marks atomic.Int32
+	limit := int32(len(gray.Pix) / 100)
+	err := parallelRows(ctx, h, pixelWorkers(w*h), func(y0, y1 int) {
+		var colored bool
+		var count int32
+		for y := y0; y < y1; y++ {
+			if (y-y0)%32 == 0 && (ctx.Err() != nil || marks.Load() > limit) {
+				return
 			}
-			// RGBA is premultiplied. Composite over white for inference only.
-			gray.Pix[y*w+x] = byte(min(255, aiLuma(r, g, b)+255-a))
+			row := src.Pix[y*src.Stride:][:w*4]
+			dst := gray.Pix[y*w:][:w]
+			for x := range w {
+				p := row[x*4:][:4]
+				r, g, b, a := int(p[0]), int(p[1]), int(p[2]), int(p[3])
+				if r == g && g == b && a == 255 {
+					dst[x] = p[1]
+					continue
+				}
+				colored = true
+				// Tolerate a small colored stamp or page number.
+				if monochromeOnly && !neutral(p) {
+					count++
+					if count > limit {
+						marks.Add(count)
+						return
+					}
+				}
+				// Composite premultiplied RGBA over white for inference only.
+				dst[x] = byte(min(255, aiLuma(r, g, b)+255-a))
+			}
 		}
+		if colored {
+			color.Store(true)
+		}
+		marks.Add(count)
+	})
+	if err != nil {
+		return nil, false, err
 	}
-	return gray, color, nil
+	if marks.Load() > limit {
+		return nil, true, nil
+	}
+	return gray, color.Load(), nil
 }
 
 func aiApplyLuma(ctx context.Context, pixels, luma []byte, correction bool) error {
-	for i, value := range luma {
-		if i%65536 == 0 && ctx.Err() != nil {
-			return ctx.Err()
+	return parallelRows(ctx, len(luma), pixelWorkers(len(luma)), func(start, end int) {
+		for i := start; i < end; i++ {
+			if i%65536 == 0 && ctx.Err() != nil {
+				return
+			}
+			value := luma[i]
+			p := pixels[i*4 : i*4+4]
+			if p[3] != 255 {
+				continue
+			}
+			r, g, b := int(p[0]), int(p[1]), int(p[2])
+			base := 128
+			if !correction {
+				base = aiLuma(r, g, b)
+			}
+			// Keep 1/4 of the common headroom, preserving channel differences.
+			delta := max(-min(r, g, b)*3/4, min((255-max(r, g, b))*3/4, int(value)-base))
+			p[0], p[1], p[2] = byte(r+delta), byte(g+delta), byte(b+delta)
 		}
-		p := pixels[i*4 : i*4+4]
-		if p[3] != 255 {
-			continue
-		}
-		r, g, b := int(p[0]), int(p[1]), int(p[2])
-		base := 128
-		if !correction {
-			base = aiLuma(r, g, b)
-		}
-		// Keep 1/4 of the common headroom, preserving channel differences.
-		delta := max(-min(r, g, b)*3/4, min((255-max(r, g, b))*3/4, int(value)-base))
-		p[0], p[1], p[2] = byte(r+delta), byte(g+delta), byte(b+delta)
-	}
-	return nil
+	})
 }
 
 func (a *AI) restore(ctx context.Context, gray *image.Gray, hd bool) (*image.Gray, error) {
@@ -248,14 +279,14 @@ func (a *AI) restore(ctx context.Context, gray *image.Gray, hd bool) (*image.Gra
 	}
 	w, h := gray.Rect.Dx(), gray.Rect.Dy()
 	dst := image.NewGray(image.Rect(0, 0, w*2, h*2))
-	input, output := make([]byte, aiInput*aiInput), make([]byte, aiOutput*aiOutput)
+	input, output := m.runner.buffers()
 	for y := 0; y < h; y += aiTile {
 		for x := 0; x < w; x += aiTile {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 			aiFillTile(gray, x, y, input)
-			if err := m.runner.run(input, output); err != nil {
+			if err := m.runner.run(); err != nil {
 				m.err = errors.Join(err, m.runner.Close())
 				m.runner = nil
 				return nil, nil
@@ -284,11 +315,19 @@ func aiFillTile(src *image.Gray, x, y int, tile []byte) {
 	for i := range columns {
 		columns[i] = aiReflect(x+i-aiBorder, src.Rect.Dx())
 	}
+	left := max(0, aiBorder-x)
+	right := min(aiInput, src.Rect.Dx()-x+aiBorder)
 	for row := 0; row < aiInput; row++ {
 		start := aiReflect(y+row-aiBorder, src.Rect.Dy()) * src.Stride
 		line := tile[row*aiInput : (row+1)*aiInput]
-		for col, offset := range columns {
-			line[col] = src.Pix[start+offset]
+		// Copy the contiguous interior of a tile in one pass. Only the
+		// reflected border needs a lookup per pixel.
+		copy(line[left:right], src.Pix[start+x-aiBorder+left:])
+		for i := 0; i < left; i++ {
+			line[i] = src.Pix[start+columns[i]]
+		}
+		for i := right; i < aiInput; i++ {
+			line[i] = src.Pix[start+columns[i]]
 		}
 	}
 }

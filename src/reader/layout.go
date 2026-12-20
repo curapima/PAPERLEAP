@@ -61,6 +61,7 @@ type Layout struct {
 	Fit           FitMode
 	Fullscreen    bool
 	Filters       Flags
+	SkipPreview   bool // the caller already displays this spread while refining it
 }
 
 func (l Layout) normalized() (Layout, error) {

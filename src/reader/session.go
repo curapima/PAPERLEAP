@@ -12,6 +12,7 @@ import (
 // this one; check Current again when dispatching to the UI thread.
 type Turn struct {
 	Updates <-chan Update
+	Ready   bool // the entire spread was cached and its final update is already buffered
 	ctx     context.Context
 	cancel  context.CancelFunc
 }
@@ -87,15 +88,25 @@ func (s *Session) Navigate(ctx context.Context, page int, l Layout, backward boo
 	})
 	t.cancel = func() { stop(); cancel() }
 	s.current = t
-	window := s.window(spread, l, backward)
+	// Preview policy only affects visible delivery, never prefetch keys.
+	ahead := l
+	ahead.SkipPreview = false
+	window := s.window(spread, ahead, backward)
 	for key, stop := range s.ahead {
 		// Keep a promoted transfer alive while the visible consumer attaches.
-		if key.layout == l && (key.anchor == spread.Anchor || slices.Contains(window, key) ||
-			!key.decode && slices.Contains(window, aheadKey{l, key.anchor, true})) {
+		if key.layout == ahead && (key.anchor == spread.Anchor || slices.Contains(window, key) ||
+			!key.decode && slices.Contains(window, aheadKey{ahead, key.anchor, true})) {
 			continue
 		}
 		stop()
 		delete(s.ahead, key)
+	}
+	if f, ok := s.cachedSpread(spread, l, Visible); ok {
+		t.Ready = true
+		out <- Update{Frame: f}
+		close(out)
+		s.startWindowLocked(t, window)
+		return t, nil
 	}
 	s.tasks.Go(func() {
 		defer close(out)
@@ -109,6 +120,29 @@ func (s *Session) Navigate(ctx context.Context, page int, l Layout, backward boo
 		out <- Update{Frame: frame, Err: err}
 	})
 	return t, nil
+}
+
+// Only built-in backends with a memory-only metadata lookup participate.
+// Never call Document.Size here: it may open a file, download a page or wait
+// on PDFium. A partial hit leaves cache recency and statistics unchanged.
+func (s *Session) cachedSpread(spread Spread, layout Layout, priority Priority) (Frame, bool) {
+	doc, ok := s.engine.doc.(knownSizer)
+	if !ok {
+		return Frame{}, false
+	}
+	var sizes [2]Size
+	for i, page := range spread.Pages {
+		size, known := doc.knownSize(page)
+		if !known {
+			return Frame{}, false
+		}
+		sizes[i] = size
+	}
+	f, err := layout.Plan(spread, sizes[:len(spread.Pages)])
+	if err != nil || !s.engine.cachedFrame(&f, priority) {
+		return Frame{}, false
+	}
+	return f, true
 }
 
 func (s *Session) window(current Spread, l Layout, backward bool) []aheadKey {
@@ -139,6 +173,10 @@ func (s *Session) window(current Spread, l Layout, backward bool) []aheadKey {
 func (s *Session) startWindow(t *Turn, window []aheadKey) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.startWindowLocked(t, window)
+}
+
+func (s *Session) startWindowLocked(t *Turn, window []aheadKey) {
 	if s.current != t || t.ctx.Err() != nil {
 		return
 	}
@@ -146,17 +184,25 @@ func (s *Session) startWindow(t *Turn, window []aheadKey) {
 		if s.ahead[k] != nil {
 			continue
 		}
+		priority := Prefetch
+		if _, online := s.engine.doc.(*Chapter); !online && i > 0 {
+			priority = Background
+		}
+		spread := k.layout.Order.Spread(k.anchor, s.engine.count)
+		// Backtracking through a warmed book should not spawn speculative
+		// workers just to rediscover that every neighbor is already cached.
+		if k.decode {
+			if _, ok := s.cachedSpread(spread, k.layout, priority); ok {
+				s.ahead[k] = func() {}
+				continue
+			}
+		}
 		ctx, cancel := context.WithCancel(s.engine.life)
 		s.ahead[k] = cancel
 		s.tasks.Go(func() {
-			spread := k.layout.Order.Spread(k.anchor, s.engine.count)
 			frame, err := s.prepare(ctx, spread, k.layout, Prefetch)
 			if err != nil || !k.decode || ctx.Err() != nil {
 				return
-			}
-			priority := Prefetch
-			if _, online := s.engine.doc.(*Chapter); !online && i > 0 {
-				priority = Background
 			}
 			// A failed speculative page never fails the visible turn. A subsequent
 			// visible request can retry it without inheriting a failed cache entry.
@@ -190,7 +236,7 @@ func (s *Session) show(t *Turn, spread Spread, l Layout, window []aheadKey, out 
 		frame.Slots[i].Image = img
 	}
 	if !allCached {
-		if l.Filters&(AIDenoise|ComicHD) != 0 {
+		if !l.SkipPreview && l.Filters&(AIDenoise|ComicHD) != 0 {
 			quick := frame
 			quick.Slots = slices.Clone(frame.Slots)
 			for i := range quick.Slots {
@@ -200,6 +246,11 @@ func (s *Session) show(t *Turn, spread Spread, l Layout, window []aheadKey, out 
 				}
 				slot.Request.Flags = Annotations
 				if slot.Request.Width > 1024 {
+					if raw, ok := s.engine.Cached(slot.Request); ok {
+						slot.Image = raw
+						quick.CacheHits++
+						continue
+					}
 					slot.Request.Width = 1024
 					slot.Request.Height = 0
 				}

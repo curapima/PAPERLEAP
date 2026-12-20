@@ -30,12 +30,66 @@ type imagePage struct {
 	cached *list.Element
 }
 
+type rawBytesCache struct {
+	mu      sync.Mutex
+	budget  int
+	used    int
+	entries map[int]*list.Element
+	recent  list.List
+}
+
+type cachedBytes struct {
+	index int
+	data  []byte
+}
+
+func (c *rawBytesCache) get(index int) ([]byte, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el := c.entries[index]; el != nil {
+		c.recent.MoveToFront(el)
+		return el.Value.(cachedBytes).data, true
+	}
+	return nil, false
+}
+
+func (c *rawBytesCache) put(index int, data []byte) {
+	if len(data) > c.budget {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		return
+	}
+	if el := c.entries[index]; el != nil {
+		c.recent.MoveToFront(el)
+		return
+	}
+	for c.used+len(data) > c.budget && c.recent.Len() > 0 {
+		old := c.recent.Remove(c.recent.Back()).(cachedBytes)
+		delete(c.entries, old.index)
+		c.used -= len(old.data)
+	}
+	c.entries[index] = c.recent.PushFront(cachedBytes{index: index, data: data})
+	c.used += len(data)
+}
+
+func (c *rawBytesCache) clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries = nil
+	c.recent.Init()
+	c.used = 0
+}
+
 type imageDocument struct {
 	mu      sync.RWMutex
 	closed  bool
 	pages   []*imagePage
 	archive io.Closer
 	seven   *sevenCache
+	zipRaw  *rawBytesCache
 }
 
 // OpenImages opens one file, immediate children of a directory, or a ZIP,
@@ -63,6 +117,7 @@ func OpenImages(path string) (Document, error) {
 	case strings.EqualFold(filepath.Ext(name), ".7z"):
 		err = d.indexSeven(name)
 	case strings.EqualFold(filepath.Ext(name), ".cbz"), strings.EqualFold(filepath.Ext(name), ".zip"):
+		d.zipRaw = &rawBytesCache{budget: 32 << 20, entries: make(map[int]*list.Element)}
 		err = d.indexZip(name)
 	default:
 		return nil, ErrInvalid
@@ -119,6 +174,18 @@ func (d *imageDocument) page(ctx context.Context, index int) (*imagePage, error)
 		return nil, ErrPage
 	}
 	return d.pages[index], nil
+}
+
+func (d *imageDocument) knownSize(index int) (Size, bool) {
+	// pages is immutable after indexing and size is atomic. Avoid waiting
+	// behind a closing document that is still draining native decoders.
+	if index < 0 || index >= len(d.pages) {
+		return Size{}, false
+	}
+	if s := d.pages[index].size.Load(); s != nil {
+		return *s, true
+	}
+	return Size{}, false
 }
 
 func (d *imageDocument) Size(ctx context.Context, index int) (Size, error) {
@@ -239,17 +306,34 @@ func (d *imageDocument) Render(ctx context.Context, req Request) (*image.RGBA, e
 	var data []byte
 	if page.stream != nil {
 		data, err = d.seven.extract(ctx, page)
+	} else if d.zipRaw != nil && page.open != nil {
+		if cached, ok := d.zipRaw.get(req.Page); ok {
+			data = cached
+		} else {
+			data, err = page.read(ctx)
+			if err == nil {
+				d.zipRaw.put(req.Page, data)
+			}
+		}
 	} else {
 		data, err = page.read(ctx)
 	}
 	if err != nil {
 		return nil, err
 	}
-	size, err := ImageSize(data)
-	if err != nil {
-		return nil, err
+	var size Size
+	if page.open != nil {
+		if s := page.size.Load(); s != nil {
+			size = *s
+		}
 	}
-	page.size.Store(&size)
+	if !size.Valid() {
+		size, err = ImageSize(data)
+		if err != nil {
+			return nil, err
+		}
+		page.size.Store(&size)
+	}
 	return decodeSizedImage(ctx, data, size, req)
 }
 
@@ -267,6 +351,10 @@ func (d *imageDocument) Close() error {
 		p.open = nil
 	}
 	d.seven = nil
+	if d.zipRaw != nil {
+		d.zipRaw.clear()
+		d.zipRaw = nil
+	}
 	if d.archive != nil {
 		err := d.archive.Close()
 		d.archive = nil

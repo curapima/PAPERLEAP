@@ -70,22 +70,64 @@ func sharpen(ctx context.Context, pix []byte, w, h, stride, step int) error {
 		spacing = 2
 	}
 	radius := 2 * spacing
+	workers := min(pixelWorkers(w*h), max(1, h/64))
+	if workers == 1 {
+		return sharpenBand(ctx, pix, w, h, stride, step, spacing, 0, h, nil, nil)
+	}
+
+	// Snapshot only the rows shared by neighboring bands before any writes.
+	// Each worker then reads its own original rows via a rolling window.
+	overlap := 2 * radius * w
+	edges := make([]byte, (workers-1)*overlap)
+	for i := 1; i < workers; i++ {
+		y := i*h/workers - radius
+		for j := range 2 * radius {
+			start := (i-1)*overlap + j*w
+			readInkRow(edges[start:start+w], pix[(y+j)*stride:], step)
+		}
+	}
+	return parallelRows(ctx, h, workers, func(y0, y1 int) {
+		i := (y0*workers + h - 1) / h
+		var above, below []byte
+		if y0 > 0 {
+			above = edges[(i-1)*overlap:][:radius*w]
+		}
+		if y1 < h {
+			below = edges[i*overlap+radius*w:][:radius*w]
+		}
+		_ = sharpenBand(ctx, pix, w, h, stride, step, spacing, y0, y1, above, below)
+	})
+}
+
+func readInkRow(dst, src []byte, step int) {
+	if step == 1 {
+		copy(dst, src)
+		return
+	}
+	for x := range dst {
+		dst[x] = src[x*4+1]
+	}
+}
+
+func sharpenBand(ctx context.Context, pix []byte, w, h, stride, step, spacing, y0, y1 int, above, below []byte) error {
+	radius := 2 * spacing
 	rows := make([]byte, (2*radius+1)*w)
 	row := func(i int) []byte { start := i % (2*radius + 1) * w; return rows[start : start+w] }
-	for y := range h {
-		if y%32 == 0 && ctx.Err() != nil {
+	first := max(0, y0-radius)
+	for y := first; y < min(h, y1+radius); y++ {
+		if (y-first)%32 == 0 && ctx.Err() != nil {
 			return ctx.Err()
 		}
 		bot := row(y)
-		src := pix[y*stride:]
-		if step == 1 {
-			copy(bot, src[:w])
-		} else {
-			for x := range w {
-				bot[x] = src[x*4+1]
-			}
+		switch {
+		case y < y0:
+			copy(bot, above[(y-first)*w:])
+		case y >= y1:
+			copy(bot, below[(y-y1)*w:])
+		default:
+			readInkRow(bot, pix[y*stride:], step)
 		}
-		if y < 2*radius {
+		if y < first+2*radius {
 			continue
 		}
 		top, up, mid, down := row(y-2*radius), row(y-radius-spacing), row(y-radius), row(y-spacing)
@@ -96,6 +138,9 @@ func sharpen(ctx context.Context, pix []byte, w, h, stride, step int) error {
 			ll, rr, uu, dd := int(mid[x-radius]), int(mid[x+radius]), int(top[x]), int(bot[x])
 			low, high := min(nearLow, ll, rr, uu, dd), max(nearHigh, ll, rr, uu, dd)
 			growth := high - low - (nearHigh - nearLow)
+			if growth <= 13 || high-low <= 40 {
+				continue
+			}
 			dx, dy := 2*c-ll-rr, 2*c-uu-dd
 			score := min(high-low, 3*growth) - min(magnitude(dx), magnitude(dy))/2 - 40
 			weight := min(64, score, (100-max(c-nearLow, nearHigh-c))*2)

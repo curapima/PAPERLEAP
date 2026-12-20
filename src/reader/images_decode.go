@@ -104,7 +104,7 @@ func decodeSizedImage(ctx context.Context, data []byte, size Size, req Request) 
 		crop = image.Rect(0, 0, w, h)
 	}
 	canvas := image.Rect(0, 0, int(size.Width), int(size.Height))
-	src := reducedJPEG(ctx, data, canvas.Size(), image.Pt(w, h))
+	src := decodeNativeImage(ctx, data, canvas.Size(), image.Pt(w, h))
 	if src != nil {
 		canvas = src.Bounds()
 	} else {
@@ -144,8 +144,8 @@ func decodeSizedImage(ctx context.Context, data []byte, size Size, req Request) 
 	// At a large reduction, a single bilinear sample can miss a thin ink
 	// stroke entirely. Halve first so the last pass sees prefiltered pixels.
 	for canvas.Dx() > 2*w && canvas.Dy() > 2*h {
-		half := image.NewRGBA(image.Rect(0, 0, (canvas.Dx()+1)/2, (canvas.Dy()+1)/2))
-		if err := scaleImage(ctx, half, half.Bounds(), src); err != nil {
+		half, err := halveImage(ctx, src)
+		if err != nil {
 			return nil, err
 		}
 		src = half
@@ -155,7 +155,9 @@ func decodeSizedImage(ctx context.Context, data []byte, size Size, req Request) 
 	// Scale into a translated destination. Clipping happens before sampling, so
 	// neighboring tiles agree at their edges without decoding a giant bitmap.
 	if canvas == target {
-		draw.Draw(out, out.Bounds(), src, crop.Min, draw.Src)
+		if err := copyToRGBA(ctx, out, src, crop.Min); err != nil {
+			return nil, err
+		}
 	} else if err := scaleImage(ctx, out, target.Sub(crop.Min), src); err != nil {
 		return nil, err
 	}
@@ -192,30 +194,27 @@ func expandWebPRange(ctx context.Context, src image.Image) error {
 		if i == 0 {
 			table = &vp8Luma
 		}
-		for len(plane) > 0 {
-			if err := ctx.Err(); err != nil {
-				return err
+		n := len(plane)
+		workers := pixelWorkers(n)
+		err := parallelRows(ctx, n, workers, func(s0, s1 int) {
+			chunk := plane[s0:s1]
+			j := 0
+			for ; j+3 < len(chunk); j += 4 {
+				if j&0xffffc == 0 && ctx.Err() != nil {
+					return
+				}
+				chunk[j] = table[chunk[j]]
+				chunk[j+1] = table[chunk[j+1]]
+				chunk[j+2] = table[chunk[j+2]]
+				chunk[j+3] = table[chunk[j+3]]
 			}
-			chunk := plane[:min(len(plane), 1<<20)]
-			for j, v := range chunk {
-				chunk[j] = table[v]
+			for ; j < len(chunk); j++ {
+				chunk[j] = table[chunk[j]]
 			}
-			plane = plane[len(chunk):]
-		}
-	}
-	return nil
-}
-
-func scaleImage(ctx context.Context, dst *image.RGBA, target image.Rectangle, src image.Image) error {
-	// Bound cancellation latency during high-magnification requests. Each
-	// strip is clipped against one global transform to avoid seams.
-	rows := max(1, 512*1024/dst.Rect.Dx())
-	for y := 0; y < dst.Rect.Dy(); y += rows {
-		if err := ctx.Err(); err != nil {
+		})
+		if err != nil {
 			return err
 		}
-		strip := dst.SubImage(image.Rect(0, y, dst.Rect.Dx(), y+rows)).(*image.RGBA)
-		draw.ApproxBiLinear.Scale(strip, target, src, src.Bounds(), draw.Src, nil)
 	}
 	return nil
 }

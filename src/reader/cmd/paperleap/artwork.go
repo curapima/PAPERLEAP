@@ -4,6 +4,7 @@ import (
 	"context"
 	"image"
 	"math"
+	"runtime"
 	"sync"
 	"time"
 
@@ -286,9 +287,10 @@ func vinyl(ctx context.Context, cover *image.RGBA, size vinylSize) *image.RGBA {
 	}
 	out := image.NewRGBA(image.Rect(0, 0, w, h))
 	var group sync.WaitGroup
-	for worker := range 4 {
+	workers := min(runtime.GOMAXPROCS(0), 12, max(1, w*h/131072))
+	for worker := range workers {
 		group.Go(func() {
-			for y := worker; y < h; y += 4 {
+			for y := worker * h / workers; y < (worker+1)*h/workers; y++ {
 				if ctx.Err() != nil {
 					return
 				}
@@ -304,16 +306,21 @@ func vinyl(ctx context.Context, cover *image.RGBA, size vinylSize) *image.RGBA {
 				default:
 					vertical = paperFade((t-.62)/.38, 134, 92)
 				}
+				line := out.Pix[y*out.Stride:][:w*4]
 				for x, col := range columns {
-					p := out.Pix[y*out.Stride+4*x:][:4]
+					p := line[4*x:][:4]
 					p[0], p[1], p[2], p[3] = paperTone, paperTone, paperTone, 255
+					dx := float64(x) - cx
+					turns := math.Sqrt(dx*dx+dy*dy) / pitch
+					distance := math.Abs(turns-math.RoundToEven(turns)) * pitch
+					// Even the darkest possible stroke cannot reach this pixel.
+					if distance > scale*1.19+.5 {
+						continue
+					}
 					tone := interpolate(scratch, row, col, 3)
 					if tone <= 8 {
 						continue
 					}
-					dx := float64(x) - cx
-					turns := math.Sqrt(dx*dx+dy*dy) / pitch
-					distance := math.Abs(turns-math.RoundToEven(turns)) * pitch
 					half := scale * (.9 + float64(tone)*.29/255)
 					coverage := min(1, max(0, half+.5-distance))
 					if coverage == 0 {

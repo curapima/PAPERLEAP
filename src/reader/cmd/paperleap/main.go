@@ -123,7 +123,7 @@ func newViewer(ctx context.Context, db *library.Store, dir string) *viewer {
 	p := db.Preferences()
 	return &viewer{ctx: ctx, db: db, root: library.DataDir(), dir: dir,
 		theme: p.Theme, margin: p.Margin, layout: reader.Layout{Zoom: 1, Order: p.Order, Fit: p.Fit, Filters: p.Filters},
-		screen: ui.NewSignal(localScreen), revision: ui.NewSignal(0), full: ui.NewSignal(false),
+		screen: ui.NewSignal(localScreen), revision: ui.NewSignal(0), readingRevision: ui.NewSignal(0), full: ui.NewSignal(false),
 		toolbar: ui.NewSignal(false), dialog: ui.NewSignal(""), covers: make(chan struct{}, 3),
 		local: newLibraryState(), updates: newUpdateState(),
 	}
@@ -203,12 +203,14 @@ type viewer struct {
 	padConnected  bool
 	pad           gamepad.Poller
 	lastWheel     time.Time
+	lastTurn      time.Time
 	lastBack      bool
 	scrubbing     bool
 	pointerTime   time.Time
 	velocity      ui.Point
 	edge          int
-	motionID      uint64
+	coastTime     time.Time
+	scrubTimer    *time.Timer
 	cursorTimer   *time.Timer
 	hideCursor    bool
 	win           *mygo.Window
@@ -226,13 +228,14 @@ type viewer struct {
 	retryPath, problem         string
 	anchor                     int
 	layout                     reader.Layout
+	presenter                  bridge.Presenter
 	surface                    bridge.Surface
 	slide                      pageSlide
 	stats                      reader.Statistics
 	elapsed                    time.Duration
 	previewZoom                float64
 	fallback                   string
-	revision                   *ui.Signal[int]
+	revision, readingRevision  *ui.Signal[int]
 	full                       *ui.Signal[bool]
 	stage, track               ui.Element
 	viewport                   viewport
@@ -243,6 +246,7 @@ type viewer struct {
 }
 
 func (v *viewer) shutdown() error {
+	v.cancelScrub()
 	if v.cursorTimer != nil {
 		v.cursorTimer.Stop()
 	}
@@ -280,6 +284,13 @@ func (v *viewer) refresh() {
 		return
 	}
 	v.revision.Set(v.revision.Peek() + 1)
+	v.refreshReading()
+}
+
+// A new spread only changes the canvas, zoom, page number and statistics.
+// Avoid recomputing styles and bindings for every toolbar button.
+func (v *viewer) refreshReading() {
+	v.readingRevision.Set(v.readingRevision.Peek() + 1)
 	if v.stage.Valid() {
 		v.stage.Repaint()
 	}
@@ -495,7 +506,7 @@ func (v *viewer) startBook(book readingBook, open func() (reader.Document, error
 			}
 			v.anchor = v.layout.Order.Spread(page, v.count()).Anchor
 			v.stats = next.Engine().Stats()
-			v.lastWheel = time.Time{}
+			v.lastWheel, v.lastTurn = time.Time{}, time.Time{}
 			v.slide = pageSlide{}
 			v.elapsed = 0
 			v.layout.Zoom = 1
@@ -511,7 +522,8 @@ func (v *viewer) startBook(book readingBook, open func() (reader.Document, error
 
 func (v *viewer) release() {
 	v.turnID++
-	v.motionID++
+	v.stopCoast()
+	v.cancelScrub()
 	if old := v.session; old != nil {
 		v.cancelOnlineReading()
 		old.Suspend()
@@ -521,7 +533,7 @@ func (v *viewer) release() {
 	v.surface = bridge.Surface{}
 	v.slide = pageSlide{}
 	v.progress, v.adjacent, v.catalog = nil, nil, nil
-	v.dragging, v.busy = false, false
+	v.dragging, v.scrubbing, v.busy = false, false, false
 }
 
 func (v *viewer) switchTo(to screen) {
@@ -536,7 +548,8 @@ func (v *viewer) stopReading() {
 	v.problem, v.retryPath = "", ""
 	// Keep the active document available to the title bar while browsing.
 	v.turnID++
-	v.motionID++
+	v.stopCoast()
+	v.cancelScrub()
 	v.cancelOnlineReading()
 	if v.session != nil {
 		v.session.Suspend()
@@ -635,12 +648,14 @@ func (v *viewer) count() int {
 }
 
 func (v *viewer) render(backward, reset bool) {
+	v.cancelScrub()
 	if reset {
+		v.stopCoast()
 		v.pan = ui.Point{}
 	}
 	if v.session == nil || v.viewport.w <= 0 || v.viewport.h <= 0 {
 		v.busy = v.session != nil
-		v.refresh()
+		v.refreshReading()
 		return
 	}
 	v.turnID++
@@ -651,10 +666,19 @@ func (v *viewer) render(backward, reset bool) {
 	v.busy = true
 	v.layout.Width, v.layout.Height, v.layout.DPI = v.viewport.available()
 	l := v.layout
+	// Zoom and filter changes can keep the on-screen pixels until the
+	// final image arrives. Replacing them with an unfiltered preview
+	// would flash and submit an extra decode per page.
+	if !reset && l.Filters&(reader.ComicHD|reader.AIDenoise) != 0 && v.surface.Anchor == v.anchor {
+		spread := l.Order.Spread(v.anchor, v.count())
+		l.SkipPreview = slices.EqualFunc(spread.Pages, v.surface.Pages, func(i int, page bridge.Page) bool {
+			return i == page.Number
+		})
+	}
 	s := v.session
 	start := time.Now()
-	v.refresh()
-	err := bridge.Navigate(v.ctx, s, v.anchor, l, backward, v.post, func(sf bridge.Surface, err error) {
+	scrub := v.scrubbing
+	err := v.presenter.Navigate(v.ctx, s, v.anchor, l, backward, v.post, func(sf bridge.Surface, err error) {
 		if v.turnID != id {
 			return
 		}
@@ -663,13 +687,23 @@ func (v *viewer) render(backward, reset bool) {
 			if !errors.Is(err, context.Canceled) {
 				v.problem = "页面加载失败，按 F5 重试 · " + err.Error()
 			}
+			v.slide = pageSlide{}
 			v.surface = bridge.Surface{}
 		} else {
 			if v.progress != nil && (v.surface.Anchor != sf.Anchor || len(v.surface.Pages) == 0) {
 				v.progress(v.anchor, v.count())
 			}
-			if len(v.surface.Pages) > 0 && v.surface.Anchor != sf.Anchor && !v.scrubbing && l.Zoom == 1 && l.Fit == reader.FitPage {
-				v.slide = pageSlide{previous: v.surface, toLeft: (sf.Anchor > v.surface.Anchor) != l.Order.RTL}
+			if v.surface.Anchor != sf.Anchor {
+				// Do not restart an interrupted slide from an intermediate
+				// page or slide through an arbitrary jump in the book.
+				adjacent := l.Order.Step(v.surface.Anchor, v.count(), backward) == sf.Anchor
+				animate := len(v.surface.Pages) > 0 && adjacent && !scrub && !v.scrubbing &&
+					l.Zoom == 1 && l.Fit == reader.FitPage && time.Since(v.lastTurn) >= slideDuration
+				v.lastTurn = time.Now()
+				v.slide = pageSlide{}
+				if animate {
+					v.slide = pageSlide{previous: v.surface, toLeft: (sf.Anchor > v.surface.Anchor) != l.Order.RTL}
+				}
 			}
 			// The windowed layout reserves four 6-DIP margins across a pair.
 			// Only the inner two margins and borders separate the bitmaps.
@@ -689,11 +723,10 @@ func (v *viewer) render(backward, reset bool) {
 						if id != v.turnID {
 							return
 						}
-						v.fallback = ""
 						if status != nil {
 							v.fallback = "AI 不可用 · 已降级"
+							v.readingRevision.Set(v.readingRevision.Peek() + 1)
 						}
-						v.refresh()
 					})
 				})
 			} else {
@@ -701,7 +734,7 @@ func (v *viewer) render(backward, reset bool) {
 			}
 		}
 		v.stats = s.Engine().Stats()
-		v.refresh()
+		v.refreshReading()
 		if !sf.Preview {
 			v.sampleStats(id, 0)
 		}
@@ -709,7 +742,10 @@ func (v *viewer) render(backward, reset bool) {
 	if err != nil {
 		v.busy = false
 		v.problem = err.Error()
-		v.refresh()
+		v.refreshReading()
+	} else if v.busy {
+		// A synchronous cache hit has already refreshed the complete view.
+		v.refreshReading()
 	}
 }
 
@@ -724,8 +760,10 @@ func (v *viewer) sampleStats(id uint64, n int) {
 			if id != v.turnID || v.session == nil {
 				return
 			}
-			v.stats = v.session.Engine().Stats()
-			v.refresh()
+			if stats := v.session.Engine().Stats(); stats != v.stats {
+				v.stats = stats
+				v.readingRevision.Set(v.readingRevision.Peek() + 1)
+			}
 			if v.stats.Pending > 0 && n < 20 {
 				v.sampleStats(id, n+1)
 			}

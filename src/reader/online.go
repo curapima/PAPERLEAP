@@ -81,6 +81,15 @@ func (c *Chapter) known(index int) bool {
 	return c.resolved[index]
 }
 
+func (c *Chapter) knownSize(index int) (Size, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || index < 0 || index >= len(c.sizes) || !c.resolved[index] {
+		return Size{}, false
+	}
+	return c.sizes[index], true
+}
+
 func (c *Chapter) Size(ctx context.Context, index int) (Size, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

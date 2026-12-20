@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"runtime"
 	"syscall"
 	"unsafe"
 
@@ -23,11 +22,12 @@ const (
 	ortCreateOptions     = 10
 	ortExecutionMode     = 13
 	ortDisableMemPattern = 17
-	ortCreateTensor      = 49 // CreateTensorWithDataAsOrtValue
-	ortCreateCPUMemory   = 69
+	ortIntraOpThreads    = 24
+	ortCreateTensor      = 48 // CreateTensorAsOrtValue
+	ortTensorData        = 51
+	ortDefaultAllocator  = 78
 	ortReleaseEnv        = 92
 	ortReleaseStatus     = 93
-	ortReleaseMemory     = 94
 	ortReleaseSession    = 95
 	ortReleaseValue      = 96
 	ortReleaseOptions    = 100
@@ -35,9 +35,11 @@ const (
 )
 
 type dmlRunner struct {
-	lib, dml     windows.Handle
-	api          [ortAddSessionConfig + 1]uintptr
-	env, session uintptr
+	lib, dml       windows.Handle
+	api            [ortAddSessionConfig + 1]uintptr
+	env, session   uintptr
+	source, target uintptr
+	input, output  []byte
 }
 
 // Copy a native pointer table while its library is loaded. Never cast a
@@ -110,6 +112,11 @@ func (r *dmlRunner) open(path string, model []byte) error {
 	if err := r.call(ortDisableMemPattern, opt); err != nil {
 		return err
 	}
+	// All operators run on DirectML. A per-model CPU worker pool would
+	// otherwise spin during GPU inference and compete with page decoders.
+	if err := r.call(ortIntraOpThreads, opt, 1); err != nil {
+		return err
+	}
 	status, _, _ := syscall.SyscallN(provider, opt, 0)
 	if err := r.check(status); err != nil {
 		return err
@@ -118,8 +125,21 @@ func (r *dmlRunner) open(path string, model []byte) error {
 	if err := r.call(ortAddSessionConfig, opt, uintptr(unsafe.Pointer(&key[0])), uintptr(unsafe.Pointer(&value[0]))); err != nil {
 		return err
 	}
-	return r.call(ortCreateSession, r.env, uintptr(unsafe.Pointer(&model[0])), uintptr(len(model)),
-		opt, uintptr(unsafe.Pointer(&r.session)))
+	if err := r.call(ortCreateSession, r.env, uintptr(unsafe.Pointer(&model[0])), uintptr(len(model)),
+		opt, uintptr(unsafe.Pointer(&r.session))); err != nil {
+		return err
+	}
+	// The runtime owns its process-wide, non-arena CPU allocator. The two
+	// fixed-size tensors own their storage until released, even across Go GC.
+	var allocator uintptr
+	if err := r.call(ortDefaultAllocator, uintptr(unsafe.Pointer(&allocator))); err != nil {
+		return err
+	}
+	if r.input, err = r.tensor(allocator, aiInput, &r.source); err != nil {
+		return err
+	}
+	r.output, err = r.tensor(allocator, aiOutput, &r.target)
+	return err
 }
 
 //go:uintptrescapes
@@ -141,40 +161,44 @@ func (r *dmlRunner) check(status uintptr) error {
 	return errors.New("DirectML inference failed")
 }
 
-func (r *dmlRunner) tensor(memory uintptr, data []byte, side int, value *uintptr) error {
+func (r *dmlRunner) tensor(allocator uintptr, side int, value *uintptr) ([]byte, error) {
 	dims := [4]int64{1, 1, int64(side), int64(side)}
 	const uint8Tensor = 2
-	return r.call(ortCreateTensor, memory, uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)),
-		uintptr(unsafe.Pointer(&dims[0])), 4, uint8Tensor, uintptr(unsafe.Pointer(value)))
+	if err := r.call(ortCreateTensor, allocator, uintptr(unsafe.Pointer(&dims[0])), 4,
+		uint8Tensor, uintptr(unsafe.Pointer(value))); err != nil {
+		return nil, err
+	}
+	var data *byte
+	if err := r.call(ortTensorData, *value, uintptr(unsafe.Pointer(&data))); err != nil {
+		return nil, err
+	}
+	if data == nil {
+		return nil, errors.New("ONNX Runtime returned empty tile storage")
+	}
+	return unsafe.Slice(data, side*side), nil
 }
 
-func (r *dmlRunner) run(input, output []byte) error {
-	var memory, source, target uintptr
-	if err := r.call(ortCreateCPUMemory, 1, 0, uintptr(unsafe.Pointer(&memory))); err != nil {
-		return err
-	}
-	defer syscall.SyscallN(r.api[ortReleaseMemory], memory)
-	// OrtValues point into Go buffers over several calls. Release the
-	// native handles before unpinning, including on every error path.
-	var pins runtime.Pinner
-	pins.Pin(&input[0])
-	pins.Pin(&output[0])
-	defer pins.Unpin()
-	if err := r.tensor(memory, input, aiInput, &source); err != nil {
-		return err
-	}
-	defer syscall.SyscallN(r.api[ortReleaseValue], source)
-	if err := r.tensor(memory, output, aiOutput, &target); err != nil {
-		return err
-	}
-	defer syscall.SyscallN(r.api[ortReleaseValue], target)
-	inputName, outputName := []byte("pixels\x00"), []byte("enhanced\x00")
-	in, out := &inputName[0], &outputName[0]
-	return r.call(ortRun, r.session, 0, uintptr(unsafe.Pointer(&in)), uintptr(unsafe.Pointer(&source)), 1,
-		uintptr(unsafe.Pointer(&out)), 1, uintptr(unsafe.Pointer(&target)))
+func (r *dmlRunner) buffers() ([]byte, []byte) { return r.input, r.output }
+
+// Both models use these immutable, NUL-terminated names. OrtRun borrows
+// const char* arrays for the duration of the call.
+var (
+	ortInputName  = unsafe.StringData("pixels\x00")
+	ortOutputName = unsafe.StringData("enhanced\x00")
+)
+
+func (r *dmlRunner) run() error {
+	return r.call(ortRun, r.session, 0, uintptr(unsafe.Pointer(&ortInputName)), uintptr(unsafe.Pointer(&r.source)), 1,
+		uintptr(unsafe.Pointer(&ortOutputName)), 1, uintptr(unsafe.Pointer(&r.target)))
 }
 
 func (r *dmlRunner) Close() error {
+	r.input, r.output = nil, nil
+	for _, value := range []uintptr{r.target, r.source} {
+		if value != 0 {
+			syscall.SyscallN(r.api[ortReleaseValue], value)
+		}
+	}
 	if r.session != 0 {
 		syscall.SyscallN(r.api[ortReleaseSession], r.session)
 	}

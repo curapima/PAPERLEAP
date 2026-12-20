@@ -43,6 +43,8 @@ err := mygo.Navigate(ctx, session, page, layout, backward, win.Update, publish)
 
 - 示例中的 mygo 为 `paperleap/reader/mygo`。publish 的签名为 `func(mygo.Surface, error)`。页面按从左到右的视觉顺序排列，可直接传给 `ui.Image`。Surface 的宽、高和页间距使用逻辑像素。
 - `layout.Order.Step(anchor, session.Engine().Count(), backward)` 计算前后翻页位置。封面单页、奇数尾页、日漫阅读顺序和全屏页间距都由内核计算。调用方从可用宽高里扣除外边距。
+- `mygo.Navigate` 保留异步投递语义。桌面窗口使用 `mygo.Presenter.Navigate`，可在完整缓存命中时立即调用 publish。每个窗口使用单独的 Presenter，只从界面线程调用它。
+- `Turn.Ready` 表示返回时已缓冲完整的最终帧。只有确认窗口正在显示同一组页面时，才设置 `Layout.SkipPreview` 来省略增强前的预览。
 - 无窗口时使用 `session.Navigate` 读取 `Turn.Updates`。开启 AI 时可能先收到预览，再收到最终图像或错误。展示前用 `session.Current(turn)` 检查是否仍是当前请求。取消上下文会撤销这次阅读及其预取。重新调用 Navigate 可重试失败页。
 - 放大区域可用 `session.Engine().Render`。从 `reader.FullPage(index, width)` 创建请求，设 Purpose 为 `reader.Tile`，Region 为完整页面上的归一化矩形。width 表示整页虚拟宽度。缩略图使用 `reader.Thumbnail`。缓存返回的 RGBA 和 MyGo 位图只读。
 - `session.Suspend()` 取消当前翻页及预取，保留已解码缓存。切换文档时在后台调用 `session.Close()`，等待工作线程结束并释放文件。已进入 PDFium、WIC 或 DirectML 的单次原生操作会先返回。不要从同一会话的 fetch 回调里同步关闭会话。
@@ -53,7 +55,7 @@ err := mygo.Navigate(ctx, session, page, layout, backward, win.Update, publish)
 
 通过 `Options.AI` 注入后，在 Layout.Filters 中使用 `reader.ComicHD` 或 `reader.AIDenoise`。模型按需初始化，GPU 不可用时回退到传统处理，可用 `ai.Status(hd)` 查看原因。传入空的 Options.AI 会跳过神经网络处理。多个会话可以共用 AI，最后一个会话关闭后由调用方执行 `ai.Close()`。
 
-默认最多三个渲染工作线程。位图缓存默认 256 MiB，可用 `Options.CacheBytes` 调整。在线原始字节缓存默认 64 MiB，7Z 原始条目缓存上限 256 MiB。缓存预算按需使用，未包含正在解码的输入、当前画面、DML 工作区和 GPU 纹理。用 `Engine.Stats()` 检查缓存、命中和等待数量。单张源图片上限一亿像素，单次输出上限 3600 万像素。
+默认最多三个渲染工作线程。位图缓存默认 256 MiB，可用 `Options.CacheBytes` 调整。在线原始字节缓存默认 64 MiB，ZIP / CBZ 原始条目缓存上限 32 MiB，7Z 原始条目缓存上限 256 MiB。缓存预算按需使用，未包含正在解码的输入、当前画面、DML 工作区和 GPU 纹理。用 `Engine.Stats()` 检查缓存、命中和等待数量。单张源图片上限一亿像素，单次输出上限 3600 万像素。
 
 ## 回归验证
 
@@ -65,3 +67,14 @@ err := mygo.Navigate(ctx, session, page, layout, backward, win.Update, publish)
 ```
 
 可用 `-Go` 指定 go.exe 路径。设置 `PAPERLEAP_TEST_CAPTURE_DIR` 为已有目录后，离屏界面测试会写出使用示例数据的 PNG 截图。竞态检测加 `-Race` 并配置支持 Go 竞态检测的 C 编译器。普通测试未提供原生库时，DirectML 集成测试会跳过，PDF 测试会尝试使用本机 NuGet 缓存。MyGo 测试使用真实的离屏 CPU 绘制，未测量桌面窗口的 GPU 帧率。
+
+## 性能复测
+
+在 `src/reader` 下依次运行，比较同一台机器、相同输入和相同电源状态下的多轮结果。DirectML 测试需要把 `PAPERLEAP_ONNX` 设为匹配版本的 `onnxruntime.dll` 绝对路径，缺省时跳过。模型初始化在计时前完成。
+
+```powershell
+go test -run '^$' -bench . -benchmem -benchtime=800ms -count=3 .
+go test -run '^$' -bench . -benchmem -benchtime=800ms -count=3 ./cmd/paperleap
+```
+
+`BenchmarkViewerCachedTurn` 测量从翻页到位图交付的时间。`BenchmarkRapidTurns` 连续翻四次，每次推进一帧，再记录最后一页停止滑动所需的额外帧数。它测量离屏界面的更新和动画状态，不包含 GPU 呈现和显示器刷新。`allocs/op` 统计每次操作的 Go 堆分配次数，字节数另见 `B/op`。

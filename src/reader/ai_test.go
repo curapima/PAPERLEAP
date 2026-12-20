@@ -8,17 +8,26 @@ import (
 	"image/color"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
 type testTileRunner struct {
 	call          func([]byte, []byte) error
 	calls, closes int
+	input, output []byte
 }
 
-func (r *testTileRunner) run(input, output []byte) error {
+func (r *testTileRunner) buffers() ([]byte, []byte) {
+	if r.input == nil {
+		r.input, r.output = make([]byte, aiInput*aiInput), make([]byte, aiOutput*aiOutput)
+	}
+	return r.input, r.output
+}
+
+func (r *testTileRunner) run() error {
 	r.calls++
-	return r.call(input, output)
+	return r.call(r.input, r.output)
 }
 
 func (r *testTileRunner) Close() error {
@@ -241,7 +250,27 @@ func TestAIDirectML(t *testing.T) {
 	if dst.Rect != image.Rect(0, 0, 160, 84) || dst.RGBAAt(6, 6).R < 220 || dst.RGBAAt(78, 42).R > 35 {
 		t.Fatal("denoised page geometry or contrast lost")
 	}
+	before := bytes.Clone(dst.Pix)
+	in, out := a.denoise.runner.buffers()
+	runtime.GC()
+	for i := range src.Pix {
+		src.Pix[i] = 255
+	}
+	white, err := a.Process(t.Context(), src, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Status(false); err != nil {
+		t.Fatal(err)
+	}
+	nextIn, nextOut := a.denoise.runner.buffers()
+	if &in[0] != &nextIn[0] || &out[0] != &nextOut[0] || white.RGBAAt(78, 42).R < 220 || !bytes.Equal(before, dst.Pix) {
+		t.Fatal("tile storage replaced or leaked into published pages")
+	}
 	if err := a.Close(); err != nil {
 		t.Fatal(err)
+	}
+	if !bytes.Equal(before, dst.Pix) {
+		t.Fatal("closing the model invalidated the page")
 	}
 }

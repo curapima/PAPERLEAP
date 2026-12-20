@@ -160,6 +160,13 @@ func OpenPDFWithPassword(path, dllPath, password string) (Document, error) {
 
 func (d *pdfDocument) Count() int { return d.count }
 
+func (d *pdfDocument) knownSize(index int) (Size, bool) {
+	if size, ok := d.sizes.Load(index); ok && !d.closed.Load() {
+		return size.(Size), true
+	}
+	return Size{}, false
+}
+
 func (d *pdfDocument) Size(ctx context.Context, index int) (Size, error) {
 	if err := ctx.Err(); err != nil {
 		return Size{}, err

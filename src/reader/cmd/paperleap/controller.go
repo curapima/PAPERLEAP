@@ -58,6 +58,7 @@ func (v *viewer) startGamepad() {
 func (v *viewer) padInput(in gamepad.Input) {
 	if v.isReading() {
 		if in.ScrollX != 0 || in.ScrollY != 0 {
+			v.stopCoast()
 			v.pan.X -= float32(in.ScrollX)
 			v.pan.Y -= float32(in.ScrollY)
 			v.stage.Repaint()

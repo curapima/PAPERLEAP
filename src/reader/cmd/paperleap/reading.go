@@ -56,7 +56,6 @@ func (v *viewer) jump(page int) {
 		return
 	}
 	back := target < v.anchor
-	v.motionID++
 	v.anchor = target
 	v.render(back, true)
 }
@@ -83,6 +82,7 @@ func (v *viewer) setFull(full bool) {
 	if v.full == nil || v.full.Peek() == full {
 		return
 	}
+	v.stopCoast()
 	v.layout.Fullscreen = full
 	v.full.Set(full)
 	v.toolbar.Set(false)
@@ -109,10 +109,12 @@ func (v *viewer) zoomAt(factor float64, x, y float32) {
 	if old == z {
 		return
 	}
+	v.stopCoast()
+	v.slide = pageSlide{}
 	v.layout.Zoom = z
 	k := float32(z / old)
 	v.pan = ui.Point{X: x + (v.pan.X-x)*k, Y: y + (v.pan.Y-y)*k}
-	v.refresh()
+	v.refreshReading()
 	v.scheduleResize()
 }
 
@@ -160,6 +162,7 @@ func (v *viewer) toggleFilter(flag reader.Flags) {
 	v.render(false, false)
 }
 func (v *viewer) panVertical(dy float32) bool {
+	v.stopCoast()
 	_, h, _ := v.surfaceSize()
 	y := clampPan(v.pan.Y-dy, h, v.viewport.h)
 	if v.pan.Y == y {
@@ -291,6 +294,7 @@ func (v *viewer) scroll(ev ui.ScrollEvent) bool {
 		}
 		v.zoomAt(f, ev.X-v.viewport.w/2, ev.Y-v.viewport.h/2)
 	} else if ev.Mods&ui.Shift != 0 {
+		v.stopCoast()
 		v.pan.X -= ev.DY
 		v.stage.Repaint()
 	} else {
@@ -308,7 +312,7 @@ func (v *viewer) scroll(ev ui.ScrollEvent) bool {
 			v.wheel = 0
 		}
 		back := ev.DY < 0
-		if v.lastBack != back || time.Since(v.lastWheel) >= 190*time.Millisecond {
+		if v.lastBack != back || time.Since(v.lastWheel) >= 85*time.Millisecond {
 			v.lastWheel, v.lastBack = time.Now(), back
 			v.step(back)
 		}
@@ -322,8 +326,7 @@ func (v *viewer) pointer(ev ui.PointerEvent) {
 	}
 	switch ev.Kind {
 	case ui.PointerPress:
-		v.motionID++
-		v.velocity = ui.Point{}
+		v.stopCoast()
 		v.pointerTime = time.Now()
 		v.dragOrigin = ui.Point{X: ev.X, Y: ev.Y}
 		v.panOrigin = v.pan
@@ -338,9 +341,12 @@ func (v *viewer) pointer(ev ui.PointerEvent) {
 		}
 		v.moved = true
 		x, y := v.panOrigin.X+dx, v.panOrigin.Y+dy
-		k := float32(16*time.Millisecond) / float32(max(8*time.Millisecond, time.Since(v.pointerTime)))
+		w, h, _ := v.surfaceSize()
+		x, y = clampPan(x, w, v.viewport.w), clampPan(y, h, v.viewport.h)
+		now := time.Now()
+		k := float32(16*time.Millisecond) / float32(max(4*time.Millisecond, now.Sub(v.pointerTime)))
 		v.velocity = ui.Point{X: (x - v.pan.X) * k, Y: (y - v.pan.Y) * k}
-		v.pointerTime = time.Now()
+		v.pointerTime = now
 		v.pan = ui.Point{X: x, Y: y}
 		v.stage.Repaint()
 	case ui.PointerRelease:
@@ -353,7 +359,8 @@ func (v *viewer) pointer(ev ui.PointerEvent) {
 				if w <= v.viewport.w && h <= v.viewport.h && dx*dx > 3600 && dx*dx > dy*dy*2 {
 					v.direction(dx > 0)
 				} else if time.Since(v.pointerTime) < 70*time.Millisecond {
-					v.coast(v.motionID)
+					v.coastTime = time.Now()
+					v.stage.Repaint()
 				}
 			}
 			return
@@ -372,16 +379,41 @@ func (v *viewer) pointer(ev ui.PointerEvent) {
 	}
 }
 
-func (v *viewer) coast(id uint64) {
-	if v.motionID != id || v.velocity.X*v.velocity.X+v.velocity.Y*v.velocity.Y < 1 {
-		return
+func (v *viewer) stopCoast() {
+	v.coastTime = time.Time{}
+	v.velocity = ui.Point{}
+}
+
+// Integrate the original 12% decay per 16 ms at the actual frame times.
+// A 144 Hz display gets smaller steps than a 60 Hz display at the same speed.
+func (v *viewer) advanceCoast(now time.Time, w, h float32) bool {
+	if v.coastTime.IsZero() {
+		return false
 	}
-	v.pan.X += v.velocity.X
-	v.pan.Y += v.velocity.Y
-	v.velocity.X *= .88
-	v.velocity.Y *= .88
-	v.stage.Repaint()
-	time.AfterFunc(16*time.Millisecond, func() { v.post(func() { v.coast(id) }) })
+	elapsed := now.Sub(v.coastTime)
+	if elapsed > 150*time.Millisecond || v.velocity.X*v.velocity.X+v.velocity.Y*v.velocity.Y < 1 {
+		v.stopCoast()
+		return false
+	}
+	v.coastTime = now
+	decay := float32(math.Pow(.88, float64(max(0, elapsed))/float64(16*time.Millisecond)))
+	travel := (1 - decay) / .12
+	advance := func(pos, speed *float32, content, viewport float32) {
+		target := *pos + *speed*travel
+		*pos = clampPan(target, content, viewport)
+		if *pos != target {
+			*speed = 0
+		} else {
+			*speed *= decay
+		}
+	}
+	advance(&v.pan.X, &v.velocity.X, w, v.viewport.w)
+	advance(&v.pan.Y, &v.velocity.Y, h, v.viewport.h)
+	if v.velocity == (ui.Point{}) {
+		v.stopCoast()
+		return false
+	}
+	return true
 }
 
 func (v *viewer) surfaceSize() (width, height, scale float32) {
@@ -406,6 +438,8 @@ func clampPan(offset, content, viewport float32) float32 {
 	limit := max(0, (content-viewport)/2)
 	return min(limit, max(-limit, offset))
 }
+
+const slideDuration = 150 * time.Millisecond
 
 type pageSlide struct {
 	previous bridge.Surface
@@ -440,6 +474,13 @@ func (v *viewer) paint(p *ui.Painter, r ui.Rect) {
 		return
 	}
 	w, h, k := v.surfaceSize()
+	if !v.coastTime.IsZero() {
+		if p.ReduceMotion() {
+			v.stopCoast()
+		} else if v.advanceCoast(p.Now(), w, h) {
+			p.AnimationFrame()
+		}
+	}
 	v.pan.X = clampPan(v.pan.X, w, r.W)
 	v.pan.Y = clampPan(v.pan.Y, h, r.H)
 	x, y := r.X+(r.W-w)/2+v.pan.X, r.Y+(r.H-h)/2+v.pan.Y
@@ -456,11 +497,11 @@ func (v *viewer) paint(p *ui.Painter, r ui.Rect) {
 				v.slide.start = p.Now()
 			}
 			elapsed := p.Now().Sub(v.slide.start)
-			const duration = 190 * time.Millisecond
-			if elapsed >= duration || p.ReduceMotion() || v.layout.Zoom != 1 || v.scrubbing {
+			if elapsed >= slideDuration || p.ReduceMotion() || v.layout.Zoom != 1 || v.scrubbing {
 				v.slide = pageSlide{}
 			} else {
-				t := float32(1 - math.Pow(1-float64(elapsed)/float64(duration), 3))
+				remaining := 1 - float32(elapsed)/float32(slideDuration)
+				t := 1 - remaining*remaining*remaining
 				offset := r.W
 				if !v.slide.toLeft {
 					offset = -offset

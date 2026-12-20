@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.5 — 2026-12-20
+
+- Display cached spreads immediately and skip repeated slide animations when turning pages quickly.
+- Keep the progress slider responsive, commit the target on release and adapt inertial panning to the frame interval.
+- Speed up JPEG and PNG decoding, resizing, monochrome sharpening and library backgrounds.
+- Reduce CPU usage and allocations in Comic HD and AI denoising. Keep the current image visible while refining the same pages.
+
 ## 0.5.4 — 2026-12-20
 
 - Check GitHub Releases for stable updates, download in the background and restart to install after verification. Startup checks can be turned off.

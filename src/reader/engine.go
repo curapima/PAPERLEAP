@@ -87,6 +87,27 @@ func cacheKey(r Request) Request {
 	return r
 }
 
+// Resolve both sides under the same lock so eviction cannot split a hit.
+func (e *Engine) cachedFrame(f *Frame, priority Priority) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return false
+	}
+	var keys [2]Request
+	for i, slot := range f.Slots {
+		keys[i] = cacheKey(slot.Request.normalized())
+		if e.cache.entries[keys[i]] == nil {
+			return false
+		}
+	}
+	for i := range f.Slots {
+		f.Slots[i].Image = e.cache.lookup(keys[i], priority)
+	}
+	f.CacheHits = len(f.Slots)
+	return true
+}
+
 // Cached is safe on the UI thread. The returned image is shared and read-only.
 func (e *Engine) Cached(r Request) (*image.RGBA, bool) {
 	if r.validate() != nil || r.Page >= e.count {
@@ -236,6 +257,37 @@ func (e *Engine) worker() {
 		j.cancel()
 	}
 }
+
+// Implemented only by the built-in backends. This must never perform I/O.
+type knownSizer interface {
+	knownSize(index int) (Size, bool)
+}
+
+// A full-resolution preview can also be the model input. Never substitute a
+// resized preview when the decoder would supply the original source pixels.
+func (e *Engine) cachedAIInput(r Request) *image.RGBA {
+	doc, ok := e.doc.(knownSizer)
+	if !ok || !r.nativeInput || r.Height == 0 {
+		return nil
+	}
+	size, ok := doc.knownSize(r.Page)
+	if !ok {
+		return nil
+	}
+	w, h, _, err := r.Dimensions(size)
+	if err != nil {
+		return nil
+	}
+	sw, sh := int(size.Width), int(size.Height)
+	if (sw != w || sh != h) && r.UseNative(sw, sh, w, h) {
+		return nil
+	}
+	r.nativeInput = false
+	r.Flags &= Annotations
+	img, _ := e.Cached(r)
+	return img
+}
+
 func (e *Engine) decode(ctx context.Context, r Request, encoded []byte) (img *image.RGBA, err error) {
 	// A malformed page or a failing plugin must not strand the rest of the queue.
 	defer func() {
@@ -244,10 +296,15 @@ func (e *Engine) decode(ctx context.Context, r Request, encoded []byte) (img *im
 			err = fmt.Errorf("render page %d: %v: %w", r.Page, v, ErrInvalid)
 		}
 	}()
-	if chapter, ok := e.doc.(*Chapter); ok && encoded != nil {
-		img, err = chapter.decode(ctx, r, encoded)
-	} else {
-		img, err = e.doc.Render(ctx, r)
+	if r.nativeInput {
+		img = e.cachedAIInput(r)
+	}
+	if img == nil {
+		if chapter, ok := e.doc.(*Chapter); ok && encoded != nil {
+			img, err = chapter.decode(ctx, r, encoded)
+		} else {
+			img, err = e.doc.Render(ctx, r)
+		}
 	}
 	if err != nil {
 		return nil, err
