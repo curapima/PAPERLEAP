@@ -89,6 +89,51 @@ func TestScalingCancellationAndBoxFilter(t *testing.T) {
 	}
 }
 
+func TestHDCorrectionFractionalCoverage(t *testing.T) {
+	src := image.NewGray(image.Rect(0, 0, 13, 12)).SubImage(image.Rect(1, 2, 11, 10)).(*image.Gray)
+	for i := range src.Pix {
+		src.Pix[i] = 128
+	}
+	// The +80 impulse straddles the 2.5-column, 8/3-row boundary.
+	// The -80 impulse lies entirely in the last display pixel.
+	src.Pix[2*src.Stride+2] += 80
+	src.Pix[7*src.Stride+9] -= 80
+	dst := image.NewGray(image.Rect(0, 0, 4, 3))
+	if err := reduceHDCorrection(t.Context(), dst, src); err != nil {
+		t.Fatal(err)
+	}
+	want := []byte{132, 132, 128, 128, 130, 130, 128, 128, 128, 128, 128, 116}
+	if !bytes.Equal(dst.Pix, want) {
+		t.Fatalf("got %v, want %v", dst.Pix, want)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := reduceHDCorrection(ctx, dst, src); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
+
+func BenchmarkHDDownscale(b *testing.B) {
+	src := image.NewGray(image.Rect(0, 0, 2400, 3600))
+	dst := image.NewGray(image.Rect(0, 0, 855, 1283))
+	for i := range src.Pix {
+		src.Pix[i] = byte(96 + i%65)
+	}
+	for _, tc := range []struct {
+		name  string
+		scale func(context.Context, *image.Gray, *image.Gray) error
+	}{{"Bilinear", scaleGray}, {"Area", reduceHDCorrection}} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := tc.scale(b.Context(), dst, src); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func TestSharpenBandsMatchSingleWorker(t *testing.T) {
 	for _, tc := range []struct{ w, h, step, spacing int }{{601, 911, 1, 1}, {1281, 1301, 4, 2}} {
 		w, h, step := tc.w, tc.h, tc.step

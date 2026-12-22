@@ -2,10 +2,11 @@
   <img src="docs/images/app-icon.png" width="120" height="120" alt="PAPERLEAP 圆角图标" />
   <h1>PAPERLEAP</h1>
   <p><strong>从纸面，跃入故事。</strong></p>
-  <p>把本地收藏与在线连载，放进同一个 Windows 漫画阅读器。</p>
+  <p>在 Windows 和 Android 上阅读本地收藏与在线连载。</p>
   <p>
     <a href="https://github.com/curapima/PAPERLEAP/releases/latest"><img src="https://img.shields.io/github/v/release/curapima/PAPERLEAP?style=flat-square&color=ee8f9e" alt="最新版本" /></a>
     <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-86b5cf?style=flat-square" alt="Windows 10 / 11" />
+    <img src="https://img.shields.io/badge/Android-8.0%2B%2064bit-9abfa8?style=flat-square" alt="Android 8.0 及以上 64 位" />
     <img src="https://img.shields.io/badge/MyGo-Native-b2a0d4?style=flat-square" alt="MyGo Native" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/Code-MIT-9abfa8?style=flat-square" alt="代码 MIT 许可" /></a>
   </p>
@@ -16,7 +17,7 @@
 
 ## 一打开，就接着读
 
-PAPERLEAP 是一款基于 Go 与 MyGo Native UI 的 Windows 漫画阅读器。用封面整理收藏，用阅读进度找回故事；单页、双页、日漫右到左阅读与全屏模式，都在同一个轻量界面里。
+PAPERLEAP 的 Windows 版使用 Go 与 MyGo Native UI，Android 版使用 .NET 和原生触控界面。两端支持本地与在线书库、章节下载、单双页、从右向左阅读、漫画高清和 AI 降噪，各自保存书架和进度。
 
 | 收藏放在本地 | 连载随时续读 | 阅读顺手自然 |
 | :--- | :--- | :--- |
@@ -40,6 +41,16 @@ PAPERLEAP 是一款基于 Go 与 MyGo Native UI 的 Windows 漫画阅读器。�
 </details>
 
 ## 下载与开始
+
+**Android 8.0 及以上（64 位）** 在手机或平板上下载 [PAPERLEAP.apk](https://github.com/curapima/PAPERLEAP/releases/latest/download/PAPERLEAP.apk) 后点开安装。使用「本地书库」添加漫画总目录，或从在线章节页长按下载。构建、手势、图源与离线续传见[安卓版使用说明](docs/android.md)。
+
+<p align="center">
+  <img src="docs/images/android-home.png" width="27%" alt="Android 手机首页" />
+  <img src="docs/images/android-fullscreen.png" width="27%" alt="Android 全屏试读" />
+  <img src="docs/images/android-settings.png" width="27%" alt="Android 阅读设置" />
+</p>
+
+**Windows 10 / 11** 的安装、快捷键和更新流程如下。
 
 1. 在 [Releases](https://github.com/curapima/PAPERLEAP/releases/latest) 下载 **PAPERLEAP.exe**。
 2. 运行 **PAPERLEAP.exe**。
@@ -92,7 +103,7 @@ PAPERLEAP 原名 ComicAgain。首次启动会从 `%LOCALAPPDATA%\ComicAgain` 导
 
 ## 开发与构建
 
-开发需要 Windows 10 / 11 x64 和 Go 1.27.3 或更高版本。主程序和测试位于 [src/reader](src/reader/README.md)。Go 模块锁定 MyGo v1.0.0-beta.14。
+桌面版开发需要 Windows 10 / 11 x64 和 Go 1.27.3 或更高版本。主程序和测试位于 [src/reader](src/reader/README.md)。Go 模块锁定 MyGo v1.0.0-beta.14。安卓工程位于 [src/PAPERLEAP.Android](src/PAPERLEAP.Android)，准备[安卓构建环境](docs/android.md#构建与验证)后用 `.\package.ps1 -Android` 同时生成两端安装文件。
 
 ```powershell
 .\src\reader\test.ps1

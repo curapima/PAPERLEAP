@@ -541,10 +541,11 @@ public sealed class OnlineImageCache : IDisposable
                     using var request = new HttpRequestMessage(HttpMethod.Get, uri);
                     if (page.Headers is { Count: > 0 } headers)
                     {
-                        var sameHost = string.Equals(uri.Authority, page.Url.Authority, StringComparison.OrdinalIgnoreCase);
+                        var sameOrigin = uri.Scheme == page.Url.Scheme &&
+                            string.Equals(uri.Authority, page.Url.Authority, StringComparison.OrdinalIgnoreCase);
                         foreach (var header in headers)
                         {
-                            if (!sameHost && (header.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase)
+                            if (!sameOrigin && (header.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase)
                                 || header.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase)))
                             {
                                 continue;

@@ -240,6 +240,53 @@ func scaleGray(ctx context.Context, dst, src *image.Gray) error {
 	return scaleGrayPixels(ctx, dst.Pix, dst.Stride, false, dst.Rect, dst.Rect, src)
 }
 
+// Below native page size each display pixel spans more than two HD samples.
+// Average the entire footprint so a repeating pattern of opposite corrections
+// can't alias into a uniform light or dark patch. Integer overlap weights sum
+// to sw*sh, preserving the neutral value 128 with a single rounding step.
+func reduceHDCorrection(ctx context.Context, dst, src *image.Gray) error {
+	sw, sh := src.Rect.Dx(), src.Rect.Dy()
+	w, h := dst.Rect.Dx(), dst.Rect.Dy()
+	// FitsAI caps the 2x map at 2^24 samples, so even 255*area plus
+	// the rounding bias fits in uint32.
+	area := uint32(sw * sh)
+	// sw > 2*w, so the two boundary columns are always distinct.
+	type span struct {
+		first, last int
+		left, right uint32
+	}
+	spans := make([]span, w)
+	for x := range spans {
+		left, right := x*sw, (x+1)*sw
+		first, last := left/w, (right-1)/w
+		spans[x] = span{first, last, uint32((first+1)*w - left), uint32(right - last*w)}
+	}
+	return parallelRows(ctx, h, pixelWorkers(w*h), func(y0, y1 int) {
+		cols := make([]uint32, sw)
+		for y := y0; y < y1; y++ {
+			clear(cols)
+			top, bottom := y*sh, (y+1)*sh
+			for sy := top / h; sy*h < bottom; sy++ {
+				if sy&63 == 0 && ctx.Err() != nil {
+					return
+				}
+				weight := uint32(min(bottom, (sy+1)*h) - max(top, sy*h))
+				for x, v := range src.Pix[sy*src.Stride:][:sw] {
+					cols[x] += uint32(v) * weight
+				}
+			}
+			row := dst.Pix[y*dst.Stride:][:w]
+			for x, s := range spans {
+				sum := cols[s.first]*s.left + cols[s.last]*s.right
+				for sx := s.first + 1; sx < s.last; sx++ {
+					sum += cols[sx] * uint32(w)
+				}
+				row[x] = byte((sum + area/2) / area)
+			}
+		}
+	})
+}
+
 // Interpolate luminance once, writing either Gray8 or opaque RGBA directly.
 func scaleGrayPixels(ctx context.Context, pixels []byte, stride int, rgba bool, dr, target image.Rectangle, src *image.Gray) error {
 	sb := src.Bounds()

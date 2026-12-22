@@ -1,0 +1,622 @@
+using Android.App;
+using Android.Content;
+using Android.Graphics;
+using Android.Graphics.Drawables;
+using Android.Text;
+using Android.Views;
+using Android.Views.InputMethods;
+using Android.Widget;
+using PAPERLEAP.Online;
+using Orientation = Android.Widget.Orientation;
+
+namespace Paperleap.Mobile;
+
+internal sealed partial class OnlineBrowser : LinearLayout
+{
+    private const int Fill = ViewGroup.LayoutParams.MatchParent;
+    private const int Wrap = ViewGroup.LayoutParams.WrapContent;
+    private static readonly Color Ink = Color.ParseColor("#302637");
+    private static readonly Color Muted = Color.ParseColor("#796D7D");
+    private static readonly Color Rose = Color.ParseColor("#AD365B");
+    private static readonly Color Blush = Color.ParseColor("#FFE3E9");
+    private static readonly Color Mist = Color.ParseColor("#F4EBED");
+    private readonly Activity _activity;
+    private readonly Action<BookEntry, IBook, ReadingOrder?> _read;
+    private readonly Action<BookEntry> _favorite;
+    private readonly Func<string, BookEntry?> _lookup;
+    private readonly LinearLayout _catalog;
+    private readonly EditText _query;
+    private readonly TextView _sourcePicker;
+    private readonly TextView _count;
+    private readonly TextView _more;
+    private readonly TextView _message;
+    private readonly GridView _grid;
+    private readonly CoverAdapter _covers;
+    private readonly List<BookEntry> _books = [];
+    private readonly HashSet<string> _seen = [];
+    private IComicSource _source;
+    private CancellationTokenSource _request = new();
+    private CancellationTokenSource _coverRequest = new();
+    private LinearLayout? _detail;
+    private BookEntry? _detailBook;
+    private Action? _refreshProgress;
+    private string _keyword = "";
+    private int _offset;
+    private bool _hasMore;
+    private bool _searched;
+    private bool _closed;
+    private TextView? _compactAccount;
+    public bool HasDetail => _detail != null;
+
+    public void AdjustForHeight(bool compact)
+    {
+        if (_compactAccount != null)
+            _compactAccount.Visibility = compact ? ViewStates.Visible : ViewStates.Gone;
+    }
+
+    public OnlineBrowser(Activity activity, Action<BookEntry, IBook, ReadingOrder?> read,
+        Action<BookEntry> favorite, Func<string, BookEntry?> lookup) : base(activity)
+    {
+        _activity = activity;
+        _read = read;
+        _favorite = favorite;
+        _lookup = lookup;
+        Orientation = Orientation.Vertical;
+        SetPadding(Dp(16), Dp(6), Dp(16), 0);
+        var saved = activity.GetPreferences(FileCreationMode.Private)?.GetString("source", null);
+        _source = OnlineBook.Sources.FirstOrDefault(s => s.Id == saved) ?? OnlineBook.Sources[0];
+
+        _catalog = new LinearLayout(activity) { Orientation = Orientation.Vertical };
+        AddView(_catalog, Fill, Fill);
+        var search = Row();
+        _query = new EditText(activity)
+        {
+            Hint = "搜索漫画名",
+            TextSize = 15,
+            Background = Rounded(Mist, 16),
+            ImeOptions = ImeAction.Search,
+            InputType = InputTypes.ClassText
+        };
+        _query.SetSingleLine();
+        _query.SetTextColor(Ink);
+        _query.SetHintTextColor(Muted);
+        _query.SetPadding(Dp(16), 0, Dp(12), 0);
+        _query.EditorAction += (_, args) =>
+        {
+            if (args.ActionId != ImeAction.Search) return;
+            args.Handled = true;
+            Search();
+        };
+        search.AddView(_query, Flexible());
+        search.AddView(Pill("搜索", Search, true), Dp(70), Dp(44));
+        _catalog.AddView(search, Fill, Wrap);
+
+        var tools = Row();
+        tools.SetPadding(0, Dp(10), 0, Dp(10));
+        _sourcePicker = Pill(_source.Name + "  ▾", PickSource);
+        _sourcePicker.SetMaxWidth(Dp(154));
+        tools.AddView(_sourcePicker, Wrap, Dp(40));
+        _count = Label("", 13, Muted);
+        _count.Gravity = GravityFlags.Center;
+        tools.AddView(_count, Flexible(40, 0));
+        _more = Pill("更多", () => _ = SearchAsync(true));
+        _more.Visibility = ViewStates.Gone;
+        tools.AddView(_more, Wrap, Dp(40));
+        _catalog.AddView(tools, Fill, Wrap);
+        _message = Notice(_catalog);
+        _grid = Grid(94, 14);
+        _covers = new CoverAdapter(this);
+        _grid.Adapter = _covers;
+        _grid.ItemClick += (_, args) =>
+        {
+            var entry = _books[args.Position];
+            Open(_lookup(entry.Id) ?? entry, false);
+        };
+        _catalog.AddView(_grid, Fill, Fill);
+    }
+
+    protected override void OnAttachedToWindow()
+    {
+        base.OnAttachedToWindow();
+        if (!_closed && !_searched && _detail is null) Search();
+    }
+
+    public override void OnVisibilityAggregated(bool isVisible)
+    {
+        base.OnVisibilityAggregated(isVisible);
+        if (isVisible) _refreshProgress?.Invoke();
+    }
+
+    public static Task<Bitmap?> CoverAsync(BookEntry entry, CancellationToken token) =>
+        OnlineBook.CoverAsync(entry, token);
+
+    public bool Back()
+    {
+        if (_closed || _detail is null) return false;
+        NextRequest();
+        RemoveView(_detail);
+        _detail = null;
+        _compactAccount = null;
+        ((MainActivity)_activity).AdjustNavigation();
+        _detailBook = null;
+        _refreshProgress = null;
+        _catalog.Visibility = ViewStates.Visible;
+        if (!_searched) Search();
+        else
+        {
+            _more.Visibility = _hasMore ? ViewStates.Visible : ViewStates.Gone;
+            ShowCount();
+        }
+        return true;
+    }
+
+    public void Close()
+    {
+        if (_closed) return;
+        _closed = true;
+        _accountDialog?.Dismiss();
+        _refreshProgress = null;
+        _request.Cancel();
+        _request.Dispose();
+        _coverRequest.Cancel();
+        _coverRequest.Dispose();
+        _grid.Adapter = null;
+    }
+
+    private CancellationToken NextRequest()
+    {
+        _request.Cancel();
+        _request.Dispose();
+        _request = new CancellationTokenSource();
+        return _request.Token;
+    }
+
+    private void PickSource()
+    {
+        var sources = OnlineBook.Sources;
+        new AlertDialog.Builder(_activity)
+            .SetTitle("选择漫画源")!
+            .SetItems(sources.Select(s => s.Name).ToArray(), (_, args) =>
+            {
+                if (_closed) return;
+                SelectSource(sources[args.Which]);
+            })!
+            .SetPositiveButton("＋ 自定义图源", (_, _) => AddRemote())!
+            .Show();
+    }
+
+    private void Search()
+    {
+        if (_closed) return;
+        _query.ClearFocus();
+        if (_activity.GetSystemService(Context.InputMethodService) is InputMethodManager input)
+            input.HideSoftInputFromWindow(_query.WindowToken, 0);
+        _keyword = _query.Text?.Trim() ?? "";
+        _ = SearchAsync(false);
+    }
+
+    private async Task SearchAsync(bool append)
+    {
+        if (_closed) return;
+        var token = NextRequest();
+        var source = _source;
+        var query = _keyword;
+        if (!append)
+        {
+            _coverRequest.Cancel();
+            _coverRequest.Dispose();
+            _coverRequest = new CancellationTokenSource();
+            _books.Clear();
+            _seen.Clear();
+            _offset = 0;
+            _searched = _hasMore = false;
+            _covers.NotifyDataSetChanged();
+        }
+        var offset = _offset;
+        _count.Text = "加载中…";
+        _more.Visibility = ViewStates.Gone;
+        _message.Visibility = ViewStates.Gone;
+        try
+        {
+            await SourceProfiles.Ready;
+            token.ThrowIfCancellationRequested();
+            var result = await Task.Run(() => source.SearchAsync(query, offset, 24, token), token);
+            token.ThrowIfCancellationRequested();
+            _offset += result.Comics.Count;
+            var before = _books.Count;
+            foreach (var comic in result.Comics)
+            {
+                if (!_seen.Add(comic.Id)) continue;
+                _books.Add(new BookEntry($"online:{source.Id}:{comic.Id}", comic.Title,
+                    source.Id, comic.Id, CoverUrl: comic.CoverUrl));
+            }
+            _searched = true;
+            _hasMore = result.HasMore && _books.Count > before;
+            _covers.NotifyDataSetChanged();
+            if (!append) _grid.SetSelection(0);
+            ShowCount();
+            _more.Text = "更多";
+            _more.Visibility = _hasMore ? ViewStates.Visible : ViewStates.Gone;
+            if (_books.Count == 0) ShowNotice(_message, "没找到这部漫画，试试其他书名或切换漫画源。");
+        }
+        catch (Exception error) when (!token.IsCancellationRequested)
+        {
+            _count.Text = "加载失败";
+            _more.Text = "重试";
+            _more.Visibility = ViewStates.Visible;
+            ShowNotice(_message, ErrorText(error));
+        }
+        catch (Exception) when (token.IsCancellationRequested) { }
+    }
+
+    private void ShowCount() => _count.Text = (_keyword.Length == 0 ? "热门" : "找到") + $" {_books.Count} 本";
+
+    public void Open(BookEntry entry, bool resume)
+    {
+        if (_closed) return;
+        _detailBook = entry;
+        _refreshProgress = null;
+        if (_detail is not null) RemoveView(_detail);
+        _catalog.Visibility = ViewStates.Gone;
+        var detail = _detail = new LinearLayout(_activity) { Orientation = Orientation.Vertical };
+        AddView(detail, Fill, Fill);
+        var header = Row();
+        header.AddView(Pill("‹  返回", () => Back()), Wrap, Dp(42));
+        var title = Label(entry.Title, 16, Ink, true);
+        title.SetMaxLines(2);
+        title.Gravity = GravityFlags.Center;
+        header.AddView(title, Flexible(52));
+        _compactAccount = Pill("账号与图源", ShowAccount);
+        header.AddView(_compactAccount, new LayoutParams(Wrap, Dp(42)) { RightMargin = Dp(8) });
+        ((MainActivity)_activity).AdjustNavigation();
+        var saved = _lookup(entry.Id) is not null;
+        var save = Pill(saved ? "已收藏" : "收藏", primary: true);
+        save.Enabled = !saved;
+        save.Click += (_, _) =>
+        {
+            _favorite(_lookup(entry.Id) ?? entry);
+            save.Text = "已收藏";
+            save.Enabled = false;
+        };
+        header.AddView(save, Wrap, Dp(42));
+        detail.AddView(header, Fill, Wrap);
+        var status = Notice(detail);
+        var source = OnlineBook.Sources.FirstOrDefault(s => s.Id == entry.Source);
+        if (source is null || string.IsNullOrEmpty(entry.ComicId))
+        {
+            NextRequest();
+            ShowNotice(status, "没有找到这本书对应的漫画源。");
+            return;
+        }
+        _ = LoadChaptersAsync(detail, source, entry, status, save, resume);
+    }
+
+    private async Task LoadChaptersAsync(LinearLayout detail, IComicSource source, BookEntry entry,
+        TextView status, TextView save, bool resume)
+    {
+        var token = NextRequest();
+        ShowNotice(status, $"正在读取{source.Name}的目录…");
+        try
+        {
+            await Downloads.Ready;
+            token.ThrowIfCancellationRequested();
+            var chapters = await Task.Run(async () => new OnlineChapters(
+                await source.GetChaptersAsync(entry.ComicId!, token), entry.ChapterId), token);
+            token.ThrowIfCancellationRequested();
+            var prefs = _activity.GetPreferences(FileCreationMode.Private)!;
+            chapters.Descending = prefs.GetBoolean("descending", false);
+            status.Visibility = ViewStates.Gone;
+            var tools = Row();
+            tools.SetPadding(0, Dp(6), 0, Dp(12));
+            var grid = Grid(98, 8);
+            var adapter = new ChapterAdapter(this, chapters, source, entry.ComicId!);
+            grid.Adapter = adapter;
+            var groupPicker = Pill("");
+            var order = Pill("正序");
+            var start = Pill("", primary: true);
+            groupPicker.Click += (_, _) => PickGroup();
+            order.Click += (_, _) =>
+            {
+                chapters.Descending = !chapters.Descending;
+                prefs.Edit()!.PutBoolean("descending", chapters.Descending)!.Apply();
+                DisplayGroup();
+            };
+            start.Click += (_, _) => Read(chapters.Start);
+            tools.AddView(groupPicker, Flexible(42));
+            tools.AddView(order, new LayoutParams(Wrap, Dp(42)) { RightMargin = Dp(8) });
+            tools.AddView(start, Flexible(42, 0));
+            detail.AddView(tools, Fill, Wrap);
+            var actions = Row();
+            var filter = new EditText(_activity) { Hint = "筛选章节", TextSize = 14, Background = Rounded(Mist, 14) };
+            filter.SetTextColor(Ink);
+            filter.SetHintTextColor(Muted);
+            filter.SetPadding(Dp(14), 0, Dp(8), 0);
+            filter.SetSingleLine();
+            filter.TextChanged += (_, _) =>
+            {
+                adapter.Filter = filter.Text?.Trim() ?? "";
+                DisplayGroup();
+            };
+            var main = (MainActivity)_activity;
+            actions.AddView(filter, Flexible(42));
+            actions.AddView(Pill("下载与管理", () =>
+            {
+                var group = chapters.Group;
+                new AlertDialog.Builder(_activity).SetTitle("长按章节可单独下载")!
+                    .SetItems(["下载 " + chapters.Start.Title, $"下载本组全部 {group.Length} 章", "本书下载", "所有下载"], (_, e) =>
+                    {
+                        if (_closed || _detail != detail) return;
+                        switch (e.Which)
+                        {
+                            case 0: main.QueueChapters(entry, source, group, chapters.Start); break;
+                            case 1:
+                                new AlertDialog.Builder(_activity).SetTitle("下载整组？")!
+                                    .SetMessage($"将下载 {group.Length} 章，可能消耗较多流量、空间或账号额度。")!
+                                    .SetNegativeButton("取消", (_, _) => { })!
+                                    .SetPositiveButton("下载", (_, _) => main.QueueChapters(entry, source, group, null))!.Show();
+                                break;
+                            case 2: main.DownloadCenter(entry.Id); break;
+                            case 3: main.DownloadCenter(); break;
+                        }
+                    })!.Show();
+            }), Wrap, Dp(42));
+            actions.SetPadding(0, 0, 0, Dp(10));
+            detail.AddView(actions, Fill, Wrap);
+            detail.AddView(grid, Fill, Fill);
+            grid.ItemClick += (_, args) => Read(adapter[args.Position]);
+            grid.ItemLongClick += (_, args) =>
+            {
+                args.Handled = true;
+                main.QueueChapters(entry, source, chapters.Group, adapter[args.Position]);
+            };
+            Downloads.Changed += adapter.NotifyDataSetChanged;
+            detail.ViewDetachedFromWindow += (_, _) => Downloads.Changed -= adapter.NotifyDataSetChanged;
+            _refreshProgress = () =>
+            {
+                // Only a successfully rendered page updates the shelf.
+                var saved = _lookup(entry.Id);
+                save.Text = saved is null ? "收藏" : "已收藏";
+                save.Enabled = saved is null;
+                chapters.Last = saved?.ChapterId is { } id
+                    ? chapters.Groups.SelectMany(g => g).FirstOrDefault(ch => ch.Id == id) : null;
+                start.Text = chapters.Start == chapters.Last ? "继续阅读" : "开始阅读";
+                adapter.NotifyDataSetChanged();
+            };
+            DisplayGroup();
+            if (resume && chapters.Last is not null) Read(chapters.Last);
+            else if (resume && entry.ChapterId is not null)
+                ShowNotice(status, "上次阅读的章节已不在目录中，请重新选择。");
+
+            void PickGroup()
+            {
+                new AlertDialog.Builder(_activity)
+                    .SetTitle(source.Name + " · 章节分组")!
+                    .SetItems(chapters.Groups.Select(g => $"{GroupName(g[0].Group)}  ·  {g.Length} 章").ToArray(),
+                        (_, args) =>
+                        {
+                            if (_closed || _detail != detail) return;
+                            NextRequest();
+                            status.Visibility = ViewStates.Gone;
+                            chapters.GroupIndex = args.Which;
+                            DisplayGroup();
+                        })!
+                    .Show();
+            }
+
+            void DisplayGroup()
+            {
+                adapter.Rebuild();
+                adapter.NotifyDataSetChanged();
+                grid.SetSelection(0);
+                var group = chapters.Group;
+                groupPicker.Text = $"{GroupName(group[0].Group)} {adapter.Count} ▾";
+                order.Text = chapters.Descending ? "倒序" : "正序";
+                start.Text = chapters.Start == chapters.Last ? "继续阅读" : "开始阅读";
+            }
+
+            void Read(OnlineChapter chapter)
+            {
+                if (_closed || _detail != detail) return;
+                var group = chapters.Group;
+                _ = ReadAsync(source, entry, chapter, status, new ReadingOrder("章",
+                    group.Select(c => c.Title).ToArray(), Array.IndexOf(group, chapter), i => Read(group[i])));
+            }
+        }
+        catch (Exception error) when (!token.IsCancellationRequested)
+        {
+            ShowNotice(status, ErrorText(error));
+            detail.AddView(Pill("重新获取目录", () => Open(entry, resume)), Fill, Dp(44));
+            detail.AddView(Pill("查看离线下载", () => ((MainActivity)_activity).DownloadCenter(entry.Id)), Fill, Dp(44));
+        }
+        catch (Exception) when (token.IsCancellationRequested) { }
+    }
+
+    private async Task ReadAsync(IComicSource source, BookEntry entry, OnlineChapter chapter,
+        TextView status, ReadingOrder order)
+    {
+        var token = NextRequest();
+        ShowNotice(status, $"正在载入 {chapter.Title}…");
+        try
+        {
+            var scope = AccountSettings.CacheScope(source);
+            var cached = Downloads.Find(source, entry.ComicId!, chapter.Id);
+            IBook book = cached is { Complete: true }
+                ? new OfflineBook(cached.Info)
+                : new OnlineBook(scope, await Task.Run(() => source.GetPagesAsync(entry.ComicId!, chapter.Id, token), token));
+            token.ThrowIfCancellationRequested();
+            if (book.Count == 0) throw new InvalidDataException("这章暂时没有可读的页面。");
+            var saved = _lookup(entry.Id) ?? entry;
+            var current = entry with
+            {
+                ChapterId = chapter.Id, ChapterTitle = chapter.Title, Count = book.Count,
+                Page = saved.ChapterId == chapter.Id ? saved.ResumeIndex(book.Count) : 0
+            };
+            status.Visibility = ViewStates.Gone;
+            _read(current, book, order);
+        }
+        catch (Exception error) when (!token.IsCancellationRequested)
+        {
+            ShowNotice(status, ErrorText(error));
+        }
+        catch (Exception) when (token.IsCancellationRequested) { }
+    }
+
+    private static string GroupName(string name) => name switch
+    {
+        "chapter" or "default" or "" => "连载",
+        "book" => "单行本",
+        _ => name
+    };
+
+    private static string ErrorText(Exception error)
+    {
+        var message = OnlineImageCache.DescribeError(error);
+        if (message.Contains("源设置", StringComparison.Ordinal))
+            return "漫画源未开放访问或当前线路不可用，请切换漫画源。";
+        return error is OperationCanceledException ? "连接超时，请重试或切换漫画源。" : message;
+    }
+
+    private int Dp(int value) => (int)Math.Round(value * Resources!.DisplayMetrics!.Density);
+
+    private GradientDrawable Rounded(Color color, int radius)
+    {
+        var shape = new GradientDrawable();
+        shape.SetColor(color);
+        shape.SetCornerRadius(Dp(radius));
+        return shape;
+    }
+
+    private TextView Label(string text, int size, Color color, bool bold = false)
+    {
+        var label = new TextView(_activity) { Text = text, TextSize = size, Ellipsize = TextUtils.TruncateAt.End };
+        label.SetTextColor(color);
+        if (bold) label.SetTypeface(Typeface.Default, TypefaceStyle.Bold);
+        return label;
+    }
+
+    private TextView Pill(string text, Action? click = null, bool primary = false)
+    {
+        var button = Label(text, 14, primary ? Color.White : Rose, true);
+        button.SetSingleLine();
+        button.Gravity = GravityFlags.Center;
+        button.Background = Rounded(primary ? Rose : Blush, 16);
+        button.SetPadding(Dp(12), 0, Dp(12), 0);
+        if (click is not null) button.Click += (_, _) => click();
+        return button;
+    }
+
+    private TextView Notice(LinearLayout container)
+    {
+        var notice = Label("", 14, Muted);
+        notice.SetPadding(Dp(8), Dp(12), Dp(8), Dp(12));
+        notice.Gravity = GravityFlags.Center;
+        notice.SetMaxLines(3);
+        notice.Visibility = ViewStates.Gone;
+        container.AddView(notice, Fill, Wrap);
+        return notice;
+    }
+
+    private static void ShowNotice(TextView notice, string message)
+    {
+        notice.Text = message;
+        notice.Visibility = ViewStates.Visible;
+    }
+
+    private LinearLayout Row()
+    {
+        var row = new LinearLayout(_activity) { Orientation = Orientation.Horizontal };
+        row.SetGravity(GravityFlags.CenterVertical);
+        return row;
+    }
+
+    private LayoutParams Flexible(int height = 44, int end = 8) =>
+        new(0, Dp(height), 1) { RightMargin = Dp(end) };
+
+    private GridView Grid(int width, int gap)
+    {
+        var grid = new GridView(_activity) { StretchMode = StretchMode.StretchColumnWidth };
+        grid.SetNumColumns((int)StretchMode.AutoFit);
+        grid.SetColumnWidth(Dp(width));
+        grid.SetHorizontalSpacing(Dp(10));
+        grid.SetVerticalSpacing(Dp(gap));
+        grid.VerticalScrollBarEnabled = false;
+        return grid;
+    }
+
+    private sealed class ChapterAdapter(OnlineBrowser owner, OnlineChapters chapters, IComicSource source, string comic)
+        : BaseAdapter<OnlineChapter>
+    {
+        private OnlineChapter[] _visible = [];
+        public string Filter { get; set; } = "";
+        public void Rebuild() => _visible = Enumerable.Range(0, chapters.Group.Length).Select(i => chapters[i])
+            .Where(c => c.Title.Contains(Filter, StringComparison.OrdinalIgnoreCase)).ToArray();
+        public override OnlineChapter this[int position] => _visible[position];
+        public override int Count => _visible.Length;
+        public override long GetItemId(int position) => position;
+
+        public override View GetView(int position, View? convertView, ViewGroup? parent)
+        {
+            var label = convertView as TextView ?? owner.Label("", 13, Ink);
+            var chapter = this[position];
+            var cached = Downloads.Find(source, comic, chapter.Id);
+            label.Text = cached == null ? chapter.Title : (cached.Complete ? "✓ " : "↓ ") + chapter.Title;
+            label.SetTextColor(chapters.Last == chapter ? Rose : Ink);
+            label.Background = owner.Rounded(chapters.Last == chapter ? Blush : Mist, 12);
+            label.SetHeight(owner.Dp(54));
+            label.SetPadding(owner.Dp(6), 0, owner.Dp(6), 0);
+            label.Gravity = GravityFlags.Center;
+            label.SetMaxLines(2);
+            return label;
+        }
+    }
+
+    private sealed class CoverAdapter(OnlineBrowser owner) : BaseAdapter<BookEntry>
+    {
+        public override BookEntry this[int position] => owner._books[position];
+        public override int Count => owner._books.Count;
+        public override long GetItemId(int position) => position;
+
+        public override View GetView(int position, View? convertView, ViewGroup? parent)
+        {
+            var card = convertView as LinearLayout;
+            if (card is null)
+            {
+                card = new LinearLayout(owner._activity) { Orientation = Orientation.Vertical };
+                var image = new CoverImage(owner._activity)
+                {
+                    Background = owner.Rounded(Mist, 12),
+                    ClipToOutline = true
+                };
+                image.SetScaleType(ImageView.ScaleType.CenterCrop);
+                card.AddView(image, Fill, Wrap);
+                var title = owner.Label("", 14, Ink, true);
+                title.SetLines(2);
+                title.SetPadding(0, owner.Dp(6), 0, 0);
+                card.AddView(title, Fill, Wrap);
+            }
+            var entry = this[position];
+            ((TextView)card.GetChildAt(1)!).Text = entry.Title;
+            _ = ((CoverImage)card.GetChildAt(0)!).BindAsync(entry, owner._coverRequest.Token);
+            return card;
+        }
+    }
+
+    private sealed class CoverImage(Context context) : PosterView(context)
+    {
+        private string? _id;
+        private CancellationTokenSource? _pending;
+
+        public async Task BindAsync(BookEntry entry, CancellationToken token)
+        {
+            if (_id == entry.Id && (Drawable is not null || _pending is { IsCancellationRequested: false })) return;
+            _pending?.Cancel();
+            using var request = _pending = CancellationTokenSource.CreateLinkedTokenSource(token);
+            _id = entry.Id;
+            BindTitle(entry.Title);
+            using var bitmap = await CoverAsync(entry, request.Token);
+            if (_pending != request) return;
+            _pending = null;
+            if (!request.IsCancellationRequested && bitmap is not null) SetImageBitmap(bitmap);
+        }
+    }
+}

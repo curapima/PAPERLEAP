@@ -49,7 +49,7 @@ public abstract partial class WebSource : IConfigurableComicSource
             request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
             request.Headers.TryAddWithoutValidation("Referer", Website.AbsoluteUri);
             request.Headers.TryAddWithoutValidation("Accept-Language", "zh-TW,zh;q=0.9,en;q=0.5");
-            if (uri.Authority == origin.Authority && settings.Authorization.Length > 0)
+            if (uri.Scheme == origin.Scheme && uri.Authority == origin.Authority && settings.Authorization.Length > 0)
                 request.Headers.TryAddWithoutValidation("Authorization", settings.Authorization);
             foreach (var header in headers ?? new Dictionary<string, string>())
             {

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0 — 2026-12-22
+
+- Release the Android reader with local and online libraries, offline downloads and reading progress.
+- Update Comic HD to process text, line art, screen tones and backgrounds separately.
+- Adjust Windows page transitions to frame timing and limit sudden jumps.
+
 ## 0.5.5 — 2026-12-20
 
 - Display cached spreads immediately and skip repeated slide animations when turning pages quickly.

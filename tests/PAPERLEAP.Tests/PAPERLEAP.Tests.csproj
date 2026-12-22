@@ -7,6 +7,17 @@
     <PlatformTarget>x64</PlatformTarget>
   </PropertyGroup>
   <ItemGroup>
+    <!-- Exercise the Android app's platform-independent logic without the Android workload. -->
+    <Compile Include="../../src/PAPERLEAP.Android/AccountSettings.cs" Link="Android/AccountSettings.cs" />
+    <Compile Include="../../src/PAPERLEAP.Android/LibraryIndex.cs" Link="Android/LibraryIndex.cs" />
+    <Compile Include="../../src/PAPERLEAP.Android/AndroidRelease.cs" Link="Android/AndroidRelease.cs" />
+    <Compile Include="../../src/PAPERLEAP.Android/RemoteSource.cs" Link="Android/RemoteSource.cs" />
+    <Compile Include="../../src/PAPERLEAP.Android/OfflineLibrary.cs" Link="Android/OfflineLibrary.cs" />
+    <Compile Include="../../src/PAPERLEAP.Android/TiffPage.cs;../../src/PAPERLEAP.Android/Luminance.cs" Link="Android/%(Filename)%(Extension)" />
+    <PackageReference Include="BitMiracle.LibTiff.NET" Version="2.4.660" />
+    <Compile Include="../../src/PAPERLEAP.Android/Bookshelf.cs;../../src/PAPERLEAP.Android/PageLimits.cs;../../src/PAPERLEAP.Android/ReaderGeometry.cs;../../src/PAPERLEAP.Android/OnlineChapters.cs" Link="Android/%(Filename)%(Extension)" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.13.0" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.1">

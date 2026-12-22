@@ -649,6 +649,10 @@ func (v *viewer) count() int {
 
 func (v *viewer) render(backward, reset bool) {
 	v.cancelScrub()
+	if v.surface.Anchor == v.anchor {
+		// Layout and filter changes invalidate the moving spread.
+		v.slide = pageSlide{}
+	}
 	if reset {
 		v.stopCoast()
 		v.pan = ui.Point{}
@@ -698,7 +702,7 @@ func (v *viewer) render(backward, reset bool) {
 				// page or slide through an arbitrary jump in the book.
 				adjacent := l.Order.Step(v.surface.Anchor, v.count(), backward) == sf.Anchor
 				animate := len(v.surface.Pages) > 0 && adjacent && !scrub && !v.scrubbing &&
-					l.Zoom == 1 && l.Fit == reader.FitPage && time.Since(v.lastTurn) >= slideDuration
+					l.Zoom == 1 && l.Fit == reader.FitPage && time.Since(v.lastTurn) >= rapidTurnInterval
 				v.lastTurn = time.Now()
 				v.slide = pageSlide{}
 				if animate {

@@ -1,5 +1,8 @@
 [CmdletBinding()]
-param([string] $Go = 'go')
+param(
+    [string] $Go = 'go',
+    [switch] $Android
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -156,3 +159,7 @@ Remove-Item -LiteralPath $stagingOutput -Recurse -Force
 Write-Host ''
 Write-Host 'Latest package is ready:' -ForegroundColor Green
 Write-Host $executable -ForegroundColor Green
+
+if ($Android) {
+    & (Join-Path $projectRoot 'package-android.ps1')
+}

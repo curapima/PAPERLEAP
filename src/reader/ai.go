@@ -144,6 +144,7 @@ func (a *AI) Process(ctx context.Context, src *image.RGBA, req Request) (*image.
 		return nil, err
 	}
 	fallback := luma == nil
+	correction := req.HD() && !fallback
 	if fallback {
 		luma = gray
 	}
@@ -155,7 +156,12 @@ func (a *AI) Process(ctx context.Context, src *image.RGBA, req Request) (*image.
 	}
 	if luma.Rect != bounds {
 		scaled := image.NewGray(bounds)
-		if err := scaleGray(ctx, scaled, luma); err != nil {
+		if correction && w < sw {
+			err = reduceHDCorrection(ctx, scaled, luma)
+		} else {
+			err = scaleGray(ctx, scaled, luma)
+		}
+		if err != nil {
 			return nil, err
 		}
 		luma = scaled
@@ -169,7 +175,6 @@ func (a *AI) Process(ctx context.Context, src *image.RGBA, req Request) (*image.
 		return nil, err
 	}
 	dst := image.NewRGBA(bounds)
-	correction := req.HD() && !fallback
 	if !color && !correction {
 		return dst, copyToRGBA(ctx, dst, luma, image.Point{})
 	}

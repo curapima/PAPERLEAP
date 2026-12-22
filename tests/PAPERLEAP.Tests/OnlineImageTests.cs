@@ -470,23 +470,25 @@ public sealed class OnlineImageTests
         Assert.Equal(1, calls);
     }
 
-    [Fact]
-    public async Task CrossHostImageRedirectFollowsCdnWithoutLeakingCredentials()
+    [Theory]
+    [InlineData("https://edge.cdn2.test/img.jpg")]
+    [InlineData("http://cdn1.test/img.jpg")]
+    public async Task CrossOriginImageRedirectStripsCredentials(string destination)
     {
         using var folder = new TestFolder();
         var calls = 0;
         using var cache = new OnlineImageCache(folder.Path, new StubHandler((request, _) =>
         {
             calls++;
-            if (request.RequestUri!.Host == "cdn1.test")
+            if (calls == 1)
             {
                 Assert.True(request.Headers.Contains("Cookie"));
                 Assert.True(request.Headers.Contains("Authorization"));
                 var redirect = new HttpResponseMessage(HttpStatusCode.Found);
-                redirect.Headers.Location = new Uri("https://edge.cdn2.test/img.jpg");
+                redirect.Headers.Location = new Uri(destination);
                 return Task.FromResult(redirect);
             }
-            Assert.Equal("edge.cdn2.test", request.RequestUri.Host);
+            Assert.Equal(new Uri(destination), request.RequestUri);
             Assert.False(request.Headers.Contains("Cookie"));
             Assert.False(request.Headers.Contains("Authorization"));
             Assert.Equal("https://example.test/chapter", request.Headers.Referrer!.ToString());

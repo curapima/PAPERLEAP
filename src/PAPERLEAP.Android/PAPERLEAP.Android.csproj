@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Paperleap.Mobile</RootNamespace>
+    <ApplicationId>com.paperleap.android</ApplicationId>
+    <ApplicationTitle>PAPERLEAP</ApplicationTitle>
+    <ApplicationDisplayVersion>$(Version)</ApplicationDisplayVersion>
+    <ApplicationVersion>3</ApplicationVersion>
+    <SupportedOSPlatformVersion>26</SupportedOSPlatformVersion>
+    <RuntimeIdentifiers>android-arm64;android-x64</RuntimeIdentifiers>
+    <UseDefaultPublishRuntimeIdentifier>false</UseDefaultPublishRuntimeIdentifier>
+    <AndroidPackageFormats>apk</AndroidPackageFormats>
+    <RunAOTCompilation>false</RunAOTCompilation>
+    <TrimMode>partial</TrimMode>
+    <!-- The shared source clients serialize GraphQL request objects by reflection. -->
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../PAPERLEAP.Core/PAPERLEAP.Core.csproj" />
+    <ProjectReference Include="../PAPERLEAP.Online/PAPERLEAP.Online.csproj" />
+    <ProjectReference Include="../PAPERLEAP.Sources.Komiic/PAPERLEAP.Sources.Komiic.csproj" />
+    <ProjectReference Include="../PAPERLEAP.Sources.CopyManga/PAPERLEAP.Sources.CopyManga.csproj" />
+    <ProjectReference Include="../PAPERLEAP.Sources.Zaimanhua/PAPERLEAP.Sources.Zaimanhua.csproj" />
+    <ProjectReference Include="../PAPERLEAP.Sources.Web/PAPERLEAP.Sources.Web.csproj" />
+    <PackageReference Include="SharpCompress" Version="0.50.4" />
+    <PackageReference Include="BitMiracle.LibTiff.NET" Version="2.4.660" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.24.4" />
+    <AndroidResource Include="obj/$(Configuration)/ic_launcher.png" Link="Resources/mipmap-xxxhdpi/ic_launcher.png" />
+    <AndroidAsset Include="../../LICENSE" Link="licenses/LICENSE.txt" />
+    <AndroidAsset Include="../PAPERLEAP/Assets/comic-hd.onnx;../PAPERLEAP/Assets/spanv2-denoise.onnx"
+                  Link="models/%(Filename)%(Extension)" />
+    <AndroidAsset Include="../../licenses/LibTiff.NET.txt;../../licenses/NTIRE2026_ESR.txt;../../licenses/ONNXRuntime.txt;../../licenses/ONNXRuntime-Notices.txt"
+                  Link="licenses/%(Filename)%(Extension)" />
+    <AndroidAsset Include="../../licenses/SharpCompress.txt;../../licenses/AngleSharp.txt;../../THIRD-PARTY-NOTICES.md" Link="licenses/%(Filename)%(Extension)" />
+    <AndroidAsset Include="$(NetCoreTargetingPackRoot)/Microsoft.NETCore.App.Runtime.Mono.android-arm64/10.*/LICENSE.TXT;$(NetCoreTargetingPackRoot)/Microsoft.NETCore.App.Runtime.Mono.android-arm64/10.*/THIRD-PARTY-NOTICES.TXT"
+                  Link="licenses/dotnet/%(RecursiveDir)%(Filename)%(Extension)" />
+    <AndroidAsset Include="$(NetCoreTargetingPackRoot)/Microsoft.Android.Runtime.36.android/*/LICENSE.TXT;$(NetCoreTargetingPackRoot)/Microsoft.Android.Runtime.36.android/*/THIRD-PARTY-NOTICES.TXT"
+                  Link="licenses/android/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+  <Target Name="PrepareLauncherIcon" BeforeTargets="PrepareForBuild">
+    <Copy SourceFiles="../PAPERLEAP/Assets/app-icon.png" DestinationFiles="obj/$(Configuration)/ic_launcher.png" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

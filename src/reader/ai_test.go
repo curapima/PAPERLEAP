@@ -103,6 +103,42 @@ func TestAICorrectionPreservesColorsAndTransparency(t *testing.T) {
 	}
 }
 
+func TestHDDownscaleRejectsPhaseBias(t *testing.T) {
+	// At 3:1 a point sample always lands on the dark middle of a
+	// zero-mean period. Both horizontal and vertical corrections cancel.
+	fake := &testTileRunner{call: func(input, output []byte) error {
+		delta := [3]int{8, -11, 3}
+		for i := range output {
+			output[i] = byte(128 + delta[i%3] + delta[i/aiOutput%3])
+		}
+		return nil
+	}}
+	a := &AI{hd: aiModel{runner: fake}}
+	defer a.Close()
+	src := image.NewRGBA(image.Rect(0, 0, 6, 6))
+	for i := 0; i < len(src.Pix); i += 4 {
+		copy(src.Pix[i:], []byte{126, 108, 90, 255})
+	}
+	for _, tc := range []struct{ width, firstDelta int }{
+		{4, 0}, {6, -3}, {8, 7}, {12, 16},
+	} {
+		req := FullPage(0, tc.width)
+		req.Flags |= ComicHD
+		got, err := a.Process(t.Context(), src, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := tc.firstDelta
+		want := []byte{byte(126 + d), byte(108 + d), byte(90 + d), 255}
+		if !bytes.Equal(got.Pix[:4], want) {
+			t.Fatalf("width %d: got %v, want %v", tc.width, got.Pix[:4], want)
+		}
+		if tc.width == 4 && !bytes.Equal(got.Pix, bytes.Repeat(want, 16)) {
+			t.Fatal("periodic correction biased a uniform page")
+		}
+	}
+}
+
 func TestAIBypassBeforeReadback(t *testing.T) {
 	if _, err := NewAI("relative.dll", nil, nil); !errors.Is(err, ErrInvalid) {
 		t.Fatal(err)
@@ -206,6 +242,82 @@ func TestAISharpenWithoutGPU(t *testing.T) {
 	checkHDStroke(t, a)
 }
 
+func restoreHD(t *testing.T, a *AI, src *image.Gray) *image.Gray {
+	t.Helper()
+	out, err := a.restore(t.Context(), src, true)
+	if err != nil || out == nil {
+		t.Fatalf("HD restore: %v, status: %v", err, a.Status(true))
+	}
+	return out
+}
+
+// Compare bands of sharp gray edges, blurred faint edges and soft halftone
+// dots in the same inference. Inspect the signed correction before scaling.
+func checkHDSelectivity(t *testing.T, a *AI) {
+	t.Helper()
+	src := image.NewGray(image.Rect(0, 0, aiTile, aiTile))
+	faint := [...]byte{204, 206, 214, 230, 238, 240}
+	dot := [...]byte{18, 45, 88, 140, 177, 215, 230, 241}
+	for i := range src.Pix {
+		x, y := i%aiTile, i/aiTile
+		switch {
+		case y < 128:
+			src.Pix[i] = byte(120 + 120*(x/16%2))
+		case y < 256:
+			src.Pix[i] = faint[min(len(faint)-1, max(0, x-189))]
+		default:
+			dx, dy := x%7-3, y%7-3
+			src.Pix[i] = dot[min(len(dot)-1, dx*dx+dy*dy)]
+		}
+	}
+	out := restoreHD(t, a, src)
+	for _, band := range []struct{ y, tolerance int }{{128, 0}, {640, 5}} {
+		for x := 64; x < aiOutput-64; x++ {
+			if d := int(out.GrayAt(x, band.y).Y) - 128; d < -band.tolerance || d > band.tolerance {
+				t.Fatalf("unexpected correction of %d at (%d, %d)", d, x, band.y)
+			}
+		}
+	}
+	if out.GrayAt(382, 384).Y >= 128 || out.GrayAt(384, 384).Y <= 128 {
+		t.Fatal("faint edge lost contrast")
+	}
+}
+
+// A blurred pen stroke cuts across a halftone at the meeting point of
+// four tiles. An offset crop puts the same artwork inside a single tile.
+func checkHDTileSeams(t *testing.T, a *AI) {
+	t.Helper()
+	const radius = 16
+	const shift = radius + aiBorder + 1
+	const side = aiTile + shift
+	src := image.NewGray(image.Rect(0, 0, side, side))
+	for i := range src.Pix {
+		x, y := i%side, i/side
+		dy := y - aiTile
+		d := x - aiTile + dy/2 + dy*dy/32
+		dotX, dotY := x%7-3, y%7-3
+		paper := byte(min(235, 145+14*(dotX*dotX+dotY*dotY)))
+		src.Pix[i] = min(paper, inkEdge(max(d, -d), 2, 1))
+	}
+	tiled := restoreHD(t, a, src)
+	single := restoreHD(t, a, src.SubImage(image.Rect(shift, shift, side, side)).(*image.Gray))
+	// Keep a full context border on both inputs. Allow FP16 rounding.
+	active := false
+	for y := aiOutput - 2*radius; y < aiOutput+2*radius; y++ {
+		for x := aiOutput - 2*radius; x < aiOutput+2*radius; x++ {
+			got := int(tiled.GrayAt(x, y).Y)
+			want := int(single.GrayAt(x-2*shift, y-2*shift).Y)
+			if d := got - want; d < -2 || d > 2 {
+				t.Fatalf("HD seam at (%d,%d): tiled %d, single %d", x, y, got, want)
+			}
+			active = active || want < 125 || want > 131
+		}
+	}
+	if !active {
+		t.Fatal("no HD correction near the tile boundary")
+	}
+}
+
 // Set PAPERLEAP_ONNX to the absolute path to the DirectML build of
 // onnxruntime.dll. A silent fallback must fail this integration test.
 func TestAIDirectML(t *testing.T) {
@@ -226,6 +338,8 @@ func TestAIDirectML(t *testing.T) {
 	}
 	defer a.Close()
 	checkHDStroke(t, a)
+	checkHDSelectivity(t, a)
+	checkHDTileSeams(t, a)
 	if err := a.Status(true); err != nil {
 		t.Fatal(err)
 	}

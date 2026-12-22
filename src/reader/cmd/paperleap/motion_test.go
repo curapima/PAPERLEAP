@@ -2,14 +2,92 @@ package main
 
 import (
 	"context"
+	"image"
+	"image/color"
+	"image/draw"
 	"math"
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"paperleap/reader"
 	"paperleap/reader/library"
+	bridge "paperleap/reader/mygo"
 )
+
+func TestSlideUsesFrameTimeAndLimitsJumps(t *testing.T) {
+	start := time.Now()
+	for _, step := range []time.Duration{6, 8, 16} {
+		var slide pageSlide
+		var prev float32
+		for ms := time.Duration(0); ms < 180; ms += step {
+			x := slide.advance(start.Add(ms * time.Millisecond))
+			if x < prev || x-prev > .14 || (ms == 0 && x != 0) {
+				t.Fatalf("at %d ms: %v -> %v", ms, prev, x)
+			}
+			if ms == 48 && math.Abs(float64(x)-.1754) > .001 {
+				t.Fatalf("at 48 ms with %d ms frames: %v", step, x)
+			}
+			prev = x
+		}
+		if slide.advance(start.Add(slideDuration)) != 1 {
+			t.Fatal("normal turn should finish on time")
+		}
+	}
+	var slide pageSlide
+	slide.advance(start)
+	x := slide.advance(start.Add(40 * time.Millisecond))
+	if x <= 0 || x > .04 {
+		t.Fatalf("late first frame jumped to %v", x)
+	}
+	if slide.advance(start.Add(time.Second)) != 1 {
+		t.Fatal("slide continued after a long pause")
+	}
+}
+
+func TestSlideKeepsPreviewAndClipsWideMargins(t *testing.T) {
+	page := func(c color.RGBA) bridge.Surface {
+		img := image.NewRGBA(image.Rect(0, 0, 120, 160))
+		draw.Draw(img, img.Bounds(), image.NewUniform(c), image.Point{}, draw.Src)
+		return bridge.Surface{Pages: []bridge.Page{{Width: 120, Height: 160, Bitmap: ui.NewBitmap(img)}}}
+	}
+	red, blue, green := color.RGBA{R: 255, A: 255}, color.RGBA{B: 255, A: 255}, color.RGBA{G: 255, A: 255}
+	v := &viewer{layout: reader.Layout{Zoom: 1}, surface: page(red)}
+	tt := ui.NewTester(func() {
+		v.stage = ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(v.paint)
+	}, 600, 200)
+	defer tt.Close()
+	for _, left := range []bool{true, false} {
+		v.slide = pageSlide{previous: page(red), toLeft: left}
+		v.surface = page(blue)
+		v.surface.Preview = true
+		v.stage.Repaint()
+		tt.Frame()
+		v.surface = page(green)
+		v.stage.Repaint()
+		for range 6 {
+			tt.Frame()
+		}
+		mid := tt.Image()
+		oldX, newX := 250, 350
+		if !left {
+			oldX, newX = newX, oldX
+		}
+		if mid.RGBAAt(oldX, 100) != red || mid.RGBAAt(newX, 100) != blue {
+			t.Fatal("lost moving pages or replaced preview during the slide", left)
+		}
+		for _, x := range []int{180, 420} {
+			if mid.RGBAAt(x, 100) != mid.RGBAAt(0, 100) {
+				t.Fatal("page crossed the stationary margin", x)
+			}
+		}
+		tt.Advance(slideDuration)
+		if tt.Image().RGBAAt(300, 100) != green || len(v.slide.incoming.Pages) != 0 || tt.Animating() {
+			t.Fatal("final bitmap did not replace the preview at rest")
+		}
+	}
+}
 
 func TestCoastUsesElapsedTimeAndStopsAtEdge(t *testing.T) {
 	start := time.Now()

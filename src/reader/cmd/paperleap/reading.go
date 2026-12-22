@@ -439,12 +439,67 @@ func clampPan(offset, content, viewport float32) float32 {
 	return min(limit, max(-limit, offset))
 }
 
-const slideDuration = 150 * time.Millisecond
+const (
+	rapidTurnInterval = 150 * time.Millisecond
+	slideDuration     = 180 * time.Millisecond
+)
 
 type pageSlide struct {
-	previous bridge.Surface
-	start    time.Time
-	toLeft   bool
+	previous    bridge.Surface
+	incoming    bridge.Surface
+	start, last time.Time
+	elapsed     time.Duration
+	toLeft      bool
+}
+
+// Start on the first painted frame. Limit the jump after a slow upload,
+// but let a consistently slow display finish within 40 ms of the target.
+func (s *pageSlide) advance(now time.Time) float32 {
+	if s.start.IsZero() {
+		s.start, s.last = now, now
+	}
+	if dt := now.Sub(s.last); dt > 0 {
+		s.last = now
+		s.elapsed += min(dt, 20*time.Millisecond)
+		s.elapsed = max(s.elapsed, now.Sub(s.start)-40*time.Millisecond)
+	}
+	t := min(1, float32(s.elapsed)/float32(slideDuration))
+	return t * t * (3 - 2*t)
+}
+
+func (v *viewer) drawSlide(p *ui.Painter, r ui.Rect, w, x, y float32) bool {
+	s := &v.slide
+	prev := s.previous
+	if len(prev.Pages) == 0 {
+		return false
+	}
+	t := s.advance(p.Now())
+	if t >= 1 || p.ReduceMotion() || v.layout.Zoom != 1 || v.layout.Fit != reader.FitPage || v.scrubbing {
+		v.slide = pageSlide{}
+		return false
+	}
+	// Keep the moving image stable if an enhanced bitmap arrives mid-slide.
+	if len(s.incoming.Pages) == 0 {
+		s.incoming = v.surface
+	}
+	prevW := prev.Gap
+	for _, page := range prev.Pages {
+		prevW += page.Width
+	}
+	// Slide within the book, keeping the wide margins of portrait pages still.
+	strip := r
+	strip.W = min(r.W, max(prevW, w)+28)
+	strip.X += (r.W - strip.W) / 2
+	offset := strip.W
+	if !s.toLeft {
+		offset = -offset
+	}
+	p.Clip(strip, 0, func() {
+		v.drawSpread(p, prev, r.X+(r.W-prevW)/2-offset*t, r.Y+(r.H-prev.Pages[0].Height)/2, 1)
+		v.drawSpread(p, s.incoming, x+offset*(1-t), y, 1)
+	})
+	p.AnimationFrame()
+	return true
 }
 
 func (v *viewer) drawSpread(p *ui.Painter, surface bridge.Surface, x, y, k float32) {
@@ -466,6 +521,7 @@ func (v *viewer) paint(p *ui.Painter, r ui.Rect) {
 	vp := viewport{r.W, r.H, p.Scale(), v.layout.Fullscreen, v.margin}
 	if v.viewport != vp {
 		v.viewport = vp
+		v.slide = pageSlide{}
 		if v.session != nil {
 			v.scheduleResize()
 		}
@@ -492,30 +548,9 @@ func (v *viewer) paint(p *ui.Painter, r ui.Rect) {
 				emptyMessage(p, r, "拖入漫画文件或图片文件夹")
 			}
 		}
-		if prev := v.slide.previous; len(prev.Pages) > 0 {
-			if v.slide.start.IsZero() {
-				v.slide.start = p.Now()
-			}
-			elapsed := p.Now().Sub(v.slide.start)
-			if elapsed >= slideDuration || p.ReduceMotion() || v.layout.Zoom != 1 || v.scrubbing {
-				v.slide = pageSlide{}
-			} else {
-				remaining := 1 - float32(elapsed)/float32(slideDuration)
-				t := 1 - remaining*remaining*remaining
-				offset := r.W
-				if !v.slide.toLeft {
-					offset = -offset
-				}
-				prevW := prev.Gap
-				for _, page := range prev.Pages {
-					prevW += page.Width
-				}
-				v.drawSpread(p, prev, r.X+(r.W-prevW)/2-offset*t, r.Y+(r.H-prev.Pages[0].Height)/2, 1)
-				x += offset * (1 - t)
-				p.AnimationFrame()
-			}
+		if !v.drawSlide(p, r, w, x, y) {
+			v.drawSpread(p, v.surface, x, y, k)
 		}
-		v.drawSpread(p, v.surface, x, y, k)
 		if v.edge != 0 && !v.dragging && !v.toolbar.Peek() && v.dialog.Peek() == "" {
 			v.edgeCue(p, r)
 		}
