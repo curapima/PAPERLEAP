@@ -17,7 +17,7 @@
     <Compile Include="../../src/PAPERLEAP.Android/OfflineLibrary.cs" Link="Android/OfflineLibrary.cs" />
     <Compile Include="../../src/PAPERLEAP.Android/TiffPage.cs;../../src/PAPERLEAP.Android/Luminance.cs" Link="Android/%(Filename)%(Extension)" />
     <PackageReference Include="BitMiracle.LibTiff.NET" Version="2.4.660" />
-    <Compile Include="../../src/PAPERLEAP.Android/Bookshelf.cs;../../src/PAPERLEAP.Android/PageLimits.cs;../../src/PAPERLEAP.Android/ReaderGeometry.cs;../../src/PAPERLEAP.Android/OnlineChapters.cs" Link="Android/%(Filename)%(Extension)" />
+    <Compile Include="../../src/PAPERLEAP.Android/Bookshelf.cs;../../src/PAPERLEAP.Android/PageLimits.cs;../../src/PAPERLEAP.Android/ReaderGeometry.cs;../../src/PAPERLEAP.Android/PageEdges.cs;../../src/PAPERLEAP.Android/OnlineChapters.cs" Link="Android/%(Filename)%(Extension)" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.13.0" />

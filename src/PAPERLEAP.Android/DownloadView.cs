@@ -28,12 +28,20 @@ public sealed partial class MainActivity
 
     private void ReadOffline(OfflineChapter info)
     {
-        if (_reader != null || _opening != null || !Downloads.Matches(info)) return;
+        if (_reader != null || _opening != null || !Downloads.Matches(info))
+        {
+            EndChapterSwitch();
+            return;
+        }
         var group = Downloads.Store.Snapshot().Where(s => s.Complete && s.Info.Scope == info.Scope &&
             s.Info.Comic == info.Comic && s.Info.Chapter.Group == info.Chapter.Group)
             .Select(s => s.Info).OrderBy(c => c.Position).ToArray();
         int index = Array.FindIndex(group, c => c.Key == info.Key);
-        if (index < 0) return;
+        if (index < 0)
+        {
+            EndChapterSwitch();
+            return;
+        }
         var entry = _shelf.Find(info.BookId) ?? new BookEntry(info.BookId, info.Title, info.Source, info.Comic);
         Read(entry with
         {

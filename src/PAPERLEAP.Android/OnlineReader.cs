@@ -8,20 +8,23 @@ namespace Paperleap.Mobile;
 internal sealed record ReadingWindow(PageSpread Current, ReaderMode Mode, bool RightToLeft,
     bool CoverSingle, bool Backward, int Width, int Height)
 {
-    public IReadOnlyList<(PageSpread Spread, bool Decode)> Neighbors(int count, bool metered)
+    public IReadOnlyList<(PageSpread Spread, bool Decode)> Neighbors(int count, bool metered,
+        int ahead = 6, int decodeAhead = 3)
     {
         int Step(int page, bool previous) => previous
             ? SpreadPlanner.PreviousAnchor(page, Mode, CoverSingle)
             : SpreadPlanner.NextAnchor(page, count, Mode, CoverSingle);
 
         PageSpread Spread(int page) => SpreadPlanner.Create(page, count, Mode, RightToLeft, CoverSingle);
-        var neighbors = new List<(PageSpread, bool)>(7);
+        var limit = metered ? Math.Min(2, ahead) : ahead;
+        var decodeLimit = metered ? Math.Min(2, decodeAhead) : decodeAhead;
+        var neighbors = new List<(PageSpread, bool)>(limit + 1);
         var anchor = Current.AnchorPage;
-        for (int distance = 1; distance <= (metered ? 2 : 6); distance++)
+        for (int distance = 1; distance <= limit; distance++)
         {
             var next = Step(anchor, Backward);
             if (next == anchor) break;
-            neighbors.Add((Spread(next), distance <= 3));
+            neighbors.Add((Spread(next), distance <= decodeLimit));
             anchor = next;
         }
         var behind = Step(Current.AnchorPage, !Backward);
@@ -69,7 +72,9 @@ internal sealed class OnlineReader<T>(
     int count, bool metered,
     Func<int, OnlineImagePriority, CancellationToken, CancellationToken, Task<byte[]>> fetch,
     Func<int, byte[], int, int, CancellationToken, Task<T>> decode,
-    Func<T, long> byteCount, long budget) : IDisposable where T : class, IDisposable
+    Func<T, long> byteCount, long budget,
+    int maxBackground = 3, int ahead = 6, int decodeAhead = 3, int recentCapacity = 8,
+    Action? onPageReady = null) : IDisposable where T : class, IDisposable
 {
     private enum Stage { Queued, Downloading, Encoded, Decoding, Ready, Failed }
 
@@ -122,10 +127,55 @@ internal sealed class OnlineReader<T>(
     // Recently decoded pages outside the network window may use leftover bytes.
     // They never schedule work or increase the bitmap budget.
     private readonly List<Page> _recent = [];
-    private readonly int _workers = Math.Min(3, Environment.ProcessorCount);
+    private readonly int _workers = Math.Clamp(Environment.ProcessorCount, 2, 4);
+    private readonly int _maxBackground = Math.Max(1, maxBackground);
+    private readonly int _ahead = Math.Max(1, ahead);
+    private readonly int _decodeAhead = Math.Max(1, decodeAhead);
+    private readonly int _recentCapacity = Math.Max(1, recentCapacity);
     private int _foreground, _background, _decoding, _speculative;
     private TaskCompletionSource<PageImage<T>[]>? _frame;
     private bool _closed;
+
+    public bool TryPeek(PageSpread spread, int width, int height, out PageImage<T>[] images)
+    {
+        images = [];
+        if (width <= 0 || height <= 0) return false;
+        var visual = spread.VisualPages;
+        var pageWidth = Math.Max(1, width / visual.Count);
+        lock (_gate)
+        {
+            if (_closed) return false;
+            Page? first = null, second = null;
+            for (int i = 0; i < visual.Count; i++)
+            {
+                var found = FindReadyLocked(visual[i], pageWidth, height);
+                if (found == null) return false;
+                if (i == 0) first = found;
+                else second = found;
+            }
+            images = visual.Count == 2
+                ? [first!.Image!.Share(), second!.Image!.Share()]
+                : [first!.Image!.Share()];
+            return true;
+        }
+    }
+
+    private Page? FindReadyLocked(int index, int width, int height)
+    {
+        for (int i = 0; i < _window.Count; i++)
+        {
+            var page = _window[i];
+            if (page.Index == index && page.Image != null && page.Width == width && page.Height == height)
+                return page;
+        }
+        for (int i = 0; i < _recent.Count; i++)
+        {
+            var page = _recent[i];
+            if (page.Index == index && page.Image != null && page.Width == width && page.Height == height)
+                return page;
+        }
+        return null;
+    }
 
     public Task<PageImage<T>[]> NavigateAsync(ReadingWindow view)
     {
@@ -134,13 +184,15 @@ internal sealed class OnlineReader<T>(
             ObjectDisposedException.ThrowIf(_closed, this);
             _frame?.TrySetCanceled();
             var frame = _frame = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            var previous = _window.Concat(_recent).ToDictionary(p => p.Index);
+            var previous = new Dictionary<int, Page>(_window.Count + _recent.Count);
+            for (int i = 0; i < _window.Count; i++) previous[_window[i].Index] = _window[i];
+            for (int i = 0; i < _recent.Count; i++) previous.TryAdd(_recent[i].Index, _recent[i]);
             _window.Clear();
             _recent.Clear();
             int spareTransfers = 2;
             Add(view.Current, true, true, false);
             bool next = true;
-            foreach (var (spread, prepare) in view.Neighbors(count, metered))
+            foreach (var (spread, prepare) in view.Neighbors(count, metered, _ahead, _decodeAhead))
             {
                 Add(spread, false, prepare, next);
                 next = false;
@@ -149,13 +201,13 @@ internal sealed class OnlineReader<T>(
             // replacement window before releasing any old entries, even on rotation.
             foreach (var page in previous.Values)
             {
-                if (page.Image != null && page.Height == view.Height && _recent.Count < 8 &&
-                    !_window.Any(p => p.Index == page.Index))
+                if (page.Image != null && page.Height == view.Height && _recent.Count < _recentCapacity &&
+                    !ContainsWindowLocked(page.Index))
                     _recent.Add(page);
                 else page.Release();
             }
-            foreach (var page in _window)
-                if (page.Visible) page.Promotion?.Cancel();
+            for (int i = 0; i < _window.Count; i++)
+                if (_window[i].Visible) _window[i].Promotion?.Cancel();
             Schedule();
             return frame.Task;
 
@@ -179,16 +231,25 @@ internal sealed class OnlineReader<T>(
         }
     }
 
-    // As in the desktop Chapter and Engine, reserve two visible transfers
-    // alongside three speculative ones. Network waits never occupy a decoder.
+    private bool ContainsWindowLocked(int index)
+    {
+        for (int i = 0; i < _window.Count; i++)
+            if (_window[i].Index == index) return true;
+        return false;
+    }
+
+    // Reserve two visible transfers alongside speculative ones so double-page
+    // spreads decode and download immediately without waiting behind prefetch work.
     private void Schedule()
     {
         if (_closed) return;
         TryDeliver();
         List<(Page Page, CancellationToken Token, CancellationToken Promotion)>? prefetch = null;
         long remaining = budget;
-        foreach (var page in _window)
+        int speculativeDecodeCap = Math.Max(1, _workers - 2);
+        for (int i = 0; i < _window.Count; i++)
         {
+            var page = _window[i];
             bool visible = page.Visible;
             if (!visible && page.Image is { } cached)
             {
@@ -201,7 +262,7 @@ internal sealed class OnlineReader<T>(
                 else remaining -= page.Size;
             }
 
-            if (page.Stage == Stage.Queued && (visible ? _foreground < 2 : _background < 3))
+            if (page.Stage == Stage.Queued && (visible ? _foreground < 2 : _background < _maxBackground))
             {
                 if (visible) _foreground++;
                 else _background++;
@@ -221,7 +282,7 @@ internal sealed class OnlineReader<T>(
                 page.Data = null; // Far pages live only in OnlineImageCache.
                 continue;
             }
-            if (_decoding >= _workers || (!visible && _speculative >= Math.Max(1, _workers - 1))) continue;
+            if (_decoding >= _workers || (!visible && _speculative >= speculativeDecodeCap)) continue;
             _decoding++;
             if (!visible) _speculative++;
             page.Stage = Stage.Decoding;
@@ -258,9 +319,15 @@ internal sealed class OnlineReader<T>(
     private void TryDeliver()
     {
         if (_frame == null) return;
-        var visible = _window.TakeWhile(p => p.Visible);
-        if (visible.Any(p => p.Image == null)) return;
-        var images = visible.Select(p => p.Image!.Share()).ToArray();
+        int visibleCount = 0;
+        while (visibleCount < _window.Count && _window[visibleCount].Visible)
+        {
+            if (_window[visibleCount].Image == null) return;
+            visibleCount++;
+        }
+        if (visibleCount == 0) return;
+        var images = new PageImage<T>[visibleCount];
+        for (int i = 0; i < visibleCount; i++) images[i] = _window[i].Image!.Share();
         _frame.SetResult(images);
         _frame = null;
     }
@@ -307,6 +374,7 @@ internal sealed class OnlineReader<T>(
         }
         catch (Exception error) { failure = error; }
 
+        bool notifyNeighbor = false;
         lock (_gate)
         {
             _decoding--;
@@ -321,9 +389,11 @@ internal sealed class OnlineReader<T>(
                 page.Image = new PageImage<T>(image!);
                 page.Size = size;
                 page.Stage = Stage.Ready;
+                notifyNeighbor = !page.Visible;
             }
             Schedule();
         }
+        if (notifyNeighbor) onPageReady?.Invoke();
     }
 
     private void Fail(Page page, Exception error)

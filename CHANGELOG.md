@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.2 — 2026-12-22
+
+- Enable HTTP/2 multiplexing with 1 MiB stream windows, RFC 8305 Happy Eyeballs dual-stack connection racing, and parallel CopyManga chapter directory fetching.
+- Speed up Android online reading with non-blocking disk cache hits, write-behind caching, pooled native `DirectByteBuffer` + `ImageDecoder` decoding, background white-edge precomputation, and dynamic 64–192 MiB native bitmap budgets.
+- Add 1:1 live adjacent-page drag previews, velocity-aware flick turns, inertial `OverScroller` panning/scrolling, seamless dark-stage chapter transitions, parallel shelf resume, and zero-flicker in-memory cover caching.
+- Add symmetric portrait margin control and automatic single-sided white-edge balancing for portrait single pages on Android.
+
 ## 0.6.1 — 2026-12-22
 
 - Keep Android pages at the same size and position when showing or hiding the reading toolbars, including with custom margins, zoom and fit-width scrolling.

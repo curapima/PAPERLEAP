@@ -1,10 +1,15 @@
+using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 using Android.Content;
 using Android.Graphics;
 using Android.Graphics.Pdf;
 using Android.OS;
 using Android.Provider;
+using Android.Runtime;
+using Java.Nio;
 using Microsoft.Win32.SafeHandles;
 using PAPERLEAP.Domain;
+using PAPERLEAP.Rendering.Images;
 using SharpCompress.Archives;
 using SharpCompress.Archives.SevenZip;
 using SharpCompress.Archives.Zip;
@@ -189,6 +194,15 @@ internal sealed class LocalBook : IBook
         }
     }
 
+    private const int MaxPooledDirectBufferBytes = 4 * 1024 * 1024;
+    private const int MaxPooledDirectBuffers = 4;
+    private static readonly ConcurrentBag<ByteBuffer> DirectBuffers = [];
+
+    internal static void TrimDecodeBuffers()
+    {
+        while (DirectBuffers.TryTake(out var buffer)) buffer.Dispose();
+    }
+
     public Task<Bitmap> RenderAsync(int index, int width, int height, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -199,7 +213,12 @@ internal sealed class LocalBook : IBook
         using var input = page.Open();
         using var bytes = new MemoryStream((int)page.Size);
         CopyBounded(input, bytes, PageLimits.MaxImageBytes, token);
-        return Task.FromResult(Decode(bytes, width, height));
+        var raw = bytes.TryGetBuffer(out var seg) && seg.Offset == 0 && seg.Count == seg.Array!.Length
+            ? seg.Array
+            : bytes.ToArray();
+        var bitmap = Decode(raw, width, height);
+        bitmap.PrepareToDraw();
+        return Task.FromResult(bitmap);
     }
 
     private static void CopyBounded(Stream input, Stream output, long limit, CancellationToken token)
@@ -218,27 +237,124 @@ internal sealed class LocalBook : IBook
 
     internal static Bitmap Decode(byte[] bytes, int width, int height)
     {
-        using var stream = new MemoryStream(bytes, writable: false);
-        return Decode(stream, width, height);
-    }
-
-    private static Bitmap Decode(MemoryStream stream, int width, int height)
-    {
-        stream.Position = 0;
-        Span<byte> signature = stackalloc byte[4];
-        if (stream.Read(signature) == 4 && (signature.SequenceEqual("II*\0"u8) || signature.SequenceEqual("MM\0*"u8)))
+        if (bytes.Length >= 4 &&
+            (bytes.AsSpan(0, 4).SequenceEqual("II*\0"u8) || bytes.AsSpan(0, 4).SequenceEqual("MM\0*"u8)))
         {
-            stream.Position = 0;
+            using var stream = new MemoryStream(bytes, writable: false);
             var image = TiffPage.Read(stream, width, height);
             return Bitmap.CreateBitmap(image.Pixels, image.Width, image.Height, Bitmap.Config.Argb8888!)!;
         }
-        using var options = new BitmapFactory.Options { InJustDecodeBounds = true };
-        stream.Position = 0;
-        BitmapFactory.DecodeStream(stream, null, options)?.Dispose();
-        options.InSampleSize = PageLimits.SampleSize(options.OutWidth, options.OutHeight, width, height);
-        options.InJustDecodeBounds = false;
-        stream.Position = 0;
-        return BitmapFactory.DecodeStream(stream, null, options) ?? throw new InvalidDataException("图片格式不支持或已损坏。");
+
+        // On Android 9+ decode directly from a pooled native DirectByteBuffer via ImageDecoder
+        // to avoid Java heap byte[] churn and InputStreamAdapter JNI callbacks.
+        if (OperatingSystem.IsAndroidVersionAtLeast(28) && bytes.Length is > 0 and <= MaxPooledDirectBufferBytes)
+        {
+            if (TryDecodeWithImageDecoder(bytes, width, height) is { } decoded)
+                return decoded;
+        }
+
+        return DecodeWithBitmapFactory(bytes, width, height);
+    }
+
+    private static Bitmap? TryDecodeWithImageDecoder(byte[] bytes, int width, int height)
+    {
+        if (!OperatingSystem.IsAndroidVersionAtLeast(28)) return null;
+        var buffer = RentDirectBuffer(bytes.Length);
+        if (buffer == null) return null;
+        try
+        {
+            var ptr = JNIEnv.GetDirectBufferAddress(buffer.Handle);
+            if (ptr == IntPtr.Zero) return null;
+            Marshal.Copy(bytes, 0, ptr, bytes.Length);
+            buffer.Clear();
+            buffer.Limit(bytes.Length);
+            using var source = ImageDecoder.CreateSource(buffer);
+            using var listener = new HeaderListener(width, height);
+            return ImageDecoder.DecodeBitmap(source, listener);
+        }
+        catch (Java.Lang.Exception)
+        {
+            // Fall back to BitmapFactory for non-standard/legacy streams before failing.
+            return null;
+        }
+        finally
+        {
+            ReturnDirectBuffer(buffer);
+        }
+    }
+
+    private static ByteBuffer? RentDirectBuffer(int minLength)
+    {
+        ByteBuffer? chosen = null;
+        List<ByteBuffer>? returned = null;
+        while (DirectBuffers.TryTake(out var candidate))
+        {
+            if (chosen == null && candidate.Capacity() >= minLength)
+            {
+                chosen = candidate;
+                break;
+            }
+            (returned ??= []).Add(candidate);
+        }
+        if (returned != null)
+        {
+            foreach (var item in returned)
+            {
+                if (DirectBuffers.Count < MaxPooledDirectBuffers) DirectBuffers.Add(item);
+                else item.Dispose();
+            }
+        }
+        if (chosen != null) return chosen;
+        var capacity = Math.Min(MaxPooledDirectBufferBytes, Math.Max(512 * 1024, RoundUpBuffer(minLength)));
+        try { return ByteBuffer.AllocateDirect(capacity); }
+        catch (Java.Lang.OutOfMemoryError) { return null; }
+    }
+
+    private static int RoundUpBuffer(int size)
+    {
+        const int block = 256 * 1024;
+        return ((size + block - 1) / block) * block;
+    }
+
+    private static void ReturnDirectBuffer(ByteBuffer buffer)
+    {
+        if (DirectBuffers.Count < MaxPooledDirectBuffers) DirectBuffers.Add(buffer);
+        else buffer.Dispose();
+    }
+
+    private sealed class HeaderListener(int targetWidth, int targetHeight)
+        : Java.Lang.Object, ImageDecoder.IOnHeaderDecodedListener
+    {
+        public void OnHeaderDecoded(ImageDecoder decoder, ImageDecoder.ImageInfo info, ImageDecoder.Source source)
+        {
+            if (!OperatingSystem.IsAndroidVersionAtLeast(28)) return;
+            decoder.Allocator = ImageDecoderAllocator.Software;
+            var size = info.Size;
+            var sample = PageLimits.SampleSize(size.Width, size.Height, targetWidth, targetHeight);
+            if (sample > 1) decoder.SetTargetSampleSize(sample);
+        }
+    }
+
+    private static Bitmap DecodeWithBitmapFactory(byte[] bytes, int width, int height)
+    {
+        using var options = new BitmapFactory.Options
+        {
+            InPreferredConfig = Bitmap.Config.Argb8888,
+            InScaled = false
+        };
+        if (FastImageHeaderReader.TryReadDimensions(bytes, out var parsed))
+        {
+            options.InSampleSize = PageLimits.SampleSize((int)parsed.Width, (int)parsed.Height, width, height);
+        }
+        else
+        {
+            options.InJustDecodeBounds = true;
+            BitmapFactory.DecodeByteArray(bytes, 0, bytes.Length, options)?.Dispose();
+            options.InSampleSize = PageLimits.SampleSize(options.OutWidth, options.OutHeight, width, height);
+            options.InJustDecodeBounds = false;
+        }
+        return BitmapFactory.DecodeByteArray(bytes, 0, bytes.Length, options)
+            ?? throw new InvalidDataException("图片格式不支持或已损坏。");
     }
 
     private static Bitmap RenderPdf(PdfRenderer pdf, int index, int width, int height)

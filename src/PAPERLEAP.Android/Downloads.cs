@@ -214,7 +214,9 @@ internal sealed class OfflineBook(OfflineChapter chapter) : IBook
         try
         {
             var data = await Downloads.Store.ReadAsync(chapter, index, token).ConfigureAwait(false);
-            return LocalBook.Decode(data, width, height);
+            var bitmap = LocalBook.Decode(data, width, height);
+            bitmap.PrepareToDraw();
+            return bitmap;
         }
         catch (InvalidDataException)
         {

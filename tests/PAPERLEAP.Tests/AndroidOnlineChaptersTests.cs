@@ -222,4 +222,23 @@ public sealed class AndroidOnlineChaptersTests
         Assert.True(token.IsCancellationRequested);
         Assert.Equal(1, calls);
     }
+
+    [Fact]
+    public async Task ShelfResume_ReusesPreloadedPagesAndReportsFreshness()
+    {
+        var clock = new Clock();
+        var cache = new ChapterResumeCache(clock);
+        using var source = new Source();
+        Assert.False(cache.HasFreshPages(source.Id, "book", "a"));
+
+        var preloaded = source.GetPagesAsync("book", "a", default);
+        await cache.ChaptersAsync(source, "book", "a", default);
+        var pages = await cache.PagesAsync(source, source.Id, "book", "a", true, null, default, preloaded);
+
+        Assert.Single(pages);
+        Assert.Equal(1, source.Pages);
+        Assert.True(cache.HasFreshPages(source.Id, "book", "a"));
+        clock.Now += 121 * clock.TimestampFrequency;
+        Assert.False(cache.HasFreshPages(source.Id, "book", "a"));
+    }
 }

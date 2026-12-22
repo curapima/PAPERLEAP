@@ -6,7 +6,7 @@
     <ApplicationId>com.paperleap.android</ApplicationId>
     <ApplicationTitle>PAPERLEAP</ApplicationTitle>
     <ApplicationDisplayVersion>$(Version)</ApplicationDisplayVersion>
-    <ApplicationVersion>5</ApplicationVersion>
+    <ApplicationVersion>6</ApplicationVersion>
     <SupportedOSPlatformVersion>26</SupportedOSPlatformVersion>
     <RuntimeIdentifiers>android-arm64;android-x64</RuntimeIdentifiers>
     <UseDefaultPublishRuntimeIdentifier>false</UseDefaultPublishRuntimeIdentifier>
@@ -23,6 +23,7 @@
     <ProjectReference Include="../PAPERLEAP.Sources.CopyManga/PAPERLEAP.Sources.CopyManga.csproj" />
     <ProjectReference Include="../PAPERLEAP.Sources.Zaimanhua/PAPERLEAP.Sources.Zaimanhua.csproj" />
     <ProjectReference Include="../PAPERLEAP.Sources.Web/PAPERLEAP.Sources.Web.csproj" />
+    <Compile Include="../PAPERLEAP.Images/FastImageHeaderReader.cs" Link="FastImageHeaderReader.cs" />
     <PackageReference Include="SharpCompress" Version="0.50.4" />
     <PackageReference Include="BitMiracle.LibTiff.NET" Version="2.4.660" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.24.4" />

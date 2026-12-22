@@ -38,8 +38,14 @@ internal sealed class ChapterResumeCache(TimeProvider clock)
         return chapters;
     }
 
+    public bool HasFreshPages(string scope, string comic, string chapter) =>
+        _books.TryGetValue((scope, comic), out var saved) &&
+        clock.GetElapsedTime(saved.Created) < Lifetime &&
+        saved.Chapter == chapter && saved.Pages != null;
+
     public async Task<IReadOnlyList<OnlinePage>> PagesAsync(IComicSource source, string scope, string comic,
-        string chapter, bool resume, ChapterPrefetch? entering, CancellationToken token)
+        string chapter, bool resume, ChapterPrefetch? entering, CancellationToken token,
+        Task<IReadOnlyList<OnlinePage>>? preloaded = null)
     {
         CheckScope(source, scope, token);
         _books.TryGetValue((scope, comic), out var saved);
@@ -51,7 +57,7 @@ internal sealed class ChapterResumeCache(TimeProvider clock)
         }
         else saved = null;
 
-        var pages = await (entering?.Pages ?? Task.Run(() => source.GetPagesAsync(comic, chapter, token), token));
+        var pages = await (entering?.Pages ?? preloaded ?? Task.Run(() => source.GetPagesAsync(comic, chapter, token), token));
         CheckScope(source, scope, token);
         // Signed URLs and chapter keys can expire independently of the directory.
         // Keep them in the active reader only, never persist any headers on disk.

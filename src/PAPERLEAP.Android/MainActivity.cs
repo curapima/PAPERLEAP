@@ -27,10 +27,11 @@ public sealed partial class MainActivity : Activity
     private ReaderView? _reader;
     private OnlineBrowser? _online;
     private BookEntry? _reading, _pendingProgress;
-    private bool _paused;
+    private bool _paused, _switchingChapter;
     private CancellationTokenSource? _opening;
     private CancellationTokenSource? _covers;
     private View? _loading;
+    private TextView? _chapterStatus;
     private BackHandler? _back;
     private int _shelfPage;
     private const int PageSize = 24;
@@ -38,12 +39,16 @@ public sealed partial class MainActivity : Activity
     protected override void OnCreate(Bundle? state)
     {
         base.OnCreate(state);
+        // Warm source credentials, offline index, and online disk cache in the background on launch.
+        _ = SourceProfiles.Ready;
+        _ = Downloads.Ready;
+        OnlineBook.WarmCache();
         _preferences = GetSharedPreferences("library", FileCreationMode.Private)!;
         _shelf = Bookshelf.Load(_preferences.GetString("books", null));
         LoadLibraries();
         _root = new FrameLayout(this);
         if (OperatingSystem.IsAndroidVersionAtLeast(35))
-            _root.SetOnApplyWindowInsetsListener(new SafeInsets());
+            _root.SetOnApplyWindowInsetsListener(new SafeInsets(this));
         SetContentView(_root);
         BuildHome();
         if (OperatingSystem.IsAndroidVersionAtLeast(33))
@@ -80,7 +85,7 @@ public sealed partial class MainActivity : Activity
         _ = OpenLocalAsync(uri.ToString()!, true);
     }
 
-    private sealed class SafeInsets : Java.Lang.Object, View.IOnApplyWindowInsetsListener
+    private sealed class SafeInsets(MainActivity activity) : Java.Lang.Object, View.IOnApplyWindowInsetsListener
     {
         public WindowInsets OnApplyWindowInsets(View? view, WindowInsets? insets)
         {
@@ -88,7 +93,10 @@ public sealed partial class MainActivity : Activity
             {
                 var gap = insets!.GetInsets(WindowInsets.Type.SystemBars() |
                     WindowInsets.Type.DisplayCutout() | WindowInsets.Type.Ime());
-                view!.SetPadding(gap.Left, gap.Top, gap.Right, gap.Bottom);
+                var portraitReader = activity._reader != null &&
+                    activity.Resources!.Configuration!.Orientation == Android.Content.Res.Orientation.Portrait;
+                var (left, right) = ReaderGeometry.SafeSides(portraitReader, gap.Left, gap.Right);
+                view!.SetPadding(left, gap.Top, right, gap.Bottom);
             }
             return insets!;
         }
@@ -121,6 +129,11 @@ public sealed partial class MainActivity : Activity
     private void Back()
     {
         if (_opening != null) CancelOpening();
+        else if (_switchingChapter)
+        {
+            _online?.CancelPendingRequest();
+            EndChapterSwitch();
+        }
         else if (_reader != null) CloseReader();
         else if (_online is not null)
         {
@@ -128,6 +141,13 @@ public sealed partial class MainActivity : Activity
         }
         else if (_localTab) LibraryBack();
         else MoveTaskToBack(true);
+    }
+
+    public override void OnTrimMemory(TrimMemory level)
+    {
+        base.OnTrimMemory(level);
+        if (level >= TrimMemory.UiHidden || level == TrimMemory.RunningLow)
+            OnlineBook.TrimMemory();
     }
 
     protected override void OnResume()
@@ -183,6 +203,7 @@ public sealed partial class MainActivity : Activity
 
     private void SetImmersive(bool reading)
     {
+        if (OperatingSystem.IsAndroidVersionAtLeast(35)) _root.RequestApplyInsets();
         if (OperatingSystem.IsAndroidVersionAtLeast(30))
         {
             if (Window?.InsetsController is not { } controller) return;
@@ -375,6 +396,7 @@ public sealed partial class MainActivity : Activity
         {
             if (book != null) _ = Task.Run(book.Dispose);
             if (_opening == request) CancelOpening();
+            if (_reader == null && _switchingChapter) EndChapterSwitch();
         }
     }
 
@@ -406,8 +428,13 @@ public sealed partial class MainActivity : Activity
             _ = Task.Run(book.Dispose);
             return;
         }
+        ClearChapterSwitchOverlay();
+        var wasSwitching = _switchingChapter;
+        _switchingChapter = false;
         var current = entry with { Count = book.Count, Page = entry.ResumeIndex(book.Count) };
         var title = current.ChapterTitle == null ? current.Title : $"{current.Title} · {current.ChapterTitle}";
+        var initialWidth = Math.Max(0, _root.Width - _root.PaddingLeft - _root.PaddingRight);
+        var initialHeight = Math.Max(0, _root.Height - _root.PaddingTop - _root.PaddingBottom);
         _reader = new ReaderView(this, book, title, current.Page, page =>
         {
             _reading = current with { Page = page };
@@ -416,20 +443,67 @@ public sealed partial class MainActivity : Activity
             _ = SaveProgressAsync(_reading);
         }, CloseReader, order == null ? null : order with
         {
-            Open = i => { DetachReader(); order.Open(i); },
-            OpenPrevious = order.OpenPrevious is { } previous ? () => { DetachReader(); previous(); } : null
-        });
+            Open = i => { BeginChapterSwitch(); order.Open(i); },
+            OpenPrevious = order.OpenPrevious is { } previous ? () => { BeginChapterSwitch(); previous(); } : null
+        }, initialWidth, initialHeight);
         _reading = current;
         _home.Visibility = ViewStates.Gone;
         _root.SetBackgroundColor(Color.Black);
         _root.AddView(_reader, Fill, Fill);
-        SetImmersive(true);
+        if (!wasSwitching) SetImmersive(true);
+    }
+
+    private void ClearChapterSwitchOverlay()
+    {
+        if (_chapterStatus == null) return;
+        _root.RemoveView(_chapterStatus);
+        _chapterStatus = null;
+    }
+
+    // Keep the dark immersive stage while moving directly to an adjacent chapter so
+    // the screen never flashes white or drops out of fullscreen mid-read.
+    private void BeginChapterSwitch()
+    {
+        if (_reader == null) return;
+        FlushProgress();
+        _reader.Close();
+        _root.RemoveView(_reader);
+        _reader = null;
+        _reading = null;
+        _switchingChapter = true;
+        _root.SetBackgroundColor(Color.Black);
+        _home.Visibility = ViewStates.Gone;
+        var label = _chapterStatus = Label("正在切换章节…", 14, Color.Rgb(255, 169, 188));
+        label.Gravity = GravityFlags.Center;
+        label.Visibility = ViewStates.Invisible;
+        _root.AddView(label, Fill, Fill);
+        // Only show text if fetching the next chapter's page list isn't already instant.
+        _root.PostDelayed(() =>
+        {
+            if (_switchingChapter && _chapterStatus == label) label.Visibility = ViewStates.Visible;
+        }, 160);
+    }
+
+    internal void EndChapterSwitch()
+    {
+        if (!_switchingChapter) return;
+        _switchingChapter = false;
+        ClearChapterSwitchOverlay();
+        if (_reader != null) return;
+        _root.SetBackgroundColor(Paper);
+        _home.Visibility = ViewStates.Visible;
+        SetImmersive(false);
+        if (_localTab) ShowLibraries(_route, _listing?.FirstVisiblePosition ?? 0);
+        else if (_online == null) ShowShelf();
     }
 
     private void CloseReader()
     {
         _online?.CancelChapterPrefetch();
+        ClearChapterSwitchOverlay();
+        _switchingChapter = false;
         DetachReader();
+        LocalBook.TrimDecodeBuffers();
     }
 
     // During a chapter change the browser hands any matching transfer to the new reader.

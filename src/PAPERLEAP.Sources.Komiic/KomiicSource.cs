@@ -35,8 +35,8 @@ public class KomiicSource : IAccountComicSource
     {
         if (string.IsNullOrWhiteSpace(email) || string.IsNullOrEmpty(password))
             throw new ArgumentException("请输入 Komiic 邮箱和密码。");
-        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(Website, "api/login"))
-        { Content = JsonContent.Create(new { email = email.Trim(), password }) };
+        using var request = ComicHttpClient.CreateRequest(_client, HttpMethod.Post, new Uri(Website, "api/login"));
+        request.Content = JsonContent.Create(new { email = email.Trim(), password });
         using var response = await _client.SendAsync(request, token).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
             throw new HttpRequestException("Komiic 登录失败，请检查邮箱、密码及邮箱验证状态（HTTP " + (int)response.StatusCode + "）。", null, response.StatusCode);
@@ -62,11 +62,9 @@ public class KomiicSource : IAccountComicSource
     public async Task<SourceImageQuota> GetQuotaAsync(SourceConnectionSettings settings, CancellationToken token)
     {
         settings = NormalizeSettings(settings);
-        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(Website, "api/query"))
-        {
-            Content = JsonContent.Create(new { operationName = "getImageLimit", variables = new { },
-                query = "query getImageLimit { getImageLimit { limit usage resetInSeconds } }" })
-        };
+        using var request = ComicHttpClient.CreateRequest(_client, HttpMethod.Post, new Uri(Website, "api/query"));
+        request.Content = JsonContent.Create(new { operationName = "getImageLimit", variables = new { },
+            query = "query getImageLimit { getImageLimit { limit usage resetInSeconds } }" });
         if (settings.Authorization.Length > 0)
             request.Headers.Add("Cookie", "komiic-access-token=" + settings.Authorization);
         using var response = await _client.SendAsync(request, token).ConfigureAwait(false);
@@ -164,8 +162,8 @@ public class KomiicSource : IAccountComicSource
     {
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, "api/query")
-            { Content = JsonContent.Create(new { operationName, query, variables }) };
+            using var request = ComicHttpClient.CreateRequest(_client, HttpMethod.Post, "api/query");
+            request.Content = JsonContent.Create(new { operationName, query, variables });
             if (Cookie is { } cookie) request.Headers.Add("Cookie", cookie);
             using var response = await _client.SendAsync(request, cancellationToken).ConfigureAwait(false);
             OnlineImageCache.ThrowForStatus(response);

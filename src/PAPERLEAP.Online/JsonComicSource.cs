@@ -18,16 +18,7 @@ public abstract class JsonComicSource : IConfigurableComicSource
     {
         DefaultSettings = new SourceConnectionSettings(apiBaseUrl).Validate();
         _settings = DefaultSettings;
-        _client = client ?? new HttpClient(new SocketsHttpHandler
-        {
-            AllowAutoRedirect = false,
-            AutomaticDecompression = System.Net.DecompressionMethods.GZip
-                                     | System.Net.DecompressionMethods.Deflate
-                                     | System.Net.DecompressionMethods.Brotli,
-            MaxConnectionsPerServer = 16,
-            EnableMultipleHttp2Connections = true,
-            PooledConnectionLifetime = TimeSpan.FromMinutes(5)
-        });
+        _client = client ?? ComicHttpClient.Create();
         _client.Timeout = TimeSpan.FromSeconds(25);
         _client.MaxResponseContentBufferSize = 8 * 1024 * 1024;
     }
@@ -46,7 +37,7 @@ public abstract class JsonComicSource : IConfigurableComicSource
     {
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(new Uri(settings.ApiBaseUrl), path));
+            using var request = ComicHttpClient.CreateRequest(_client, HttpMethod.Get, new Uri(new Uri(settings.ApiBaseUrl), path));
             request.Headers.TryAddWithoutValidation("Accept", "application/json");
             request.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36");
             if (settings.Authorization.Length != 0)

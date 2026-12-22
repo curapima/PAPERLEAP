@@ -503,4 +503,84 @@ public sealed class OnlineImageTests
         Assert.Equal(new byte[] { 9, 8, 7 }, await cache.GetAsync("test", page, default));
         Assert.Equal(2, calls);
     }
+
+    [Fact]
+    public async Task DiskCachedPrefetch_BypassesOccupiedBackgroundSlots()
+    {
+        using var folder = new TestFolder();
+        var cachedPage = Page("cached");
+        using (var seed = new OnlineImageCache(folder.Path, new StubHandler((_, _) => Task.FromResult(Bytes([4, 5, 6])))))
+        {
+            Assert.Equal(new byte[] { 4, 5, 6 }, await seed.GetAsync("test", cachedPage, default));
+        }
+
+        using var entered = new SemaphoreSlim(0);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cache = new OnlineImageCache(folder.Path, new StubHandler(async (_, token) =>
+        {
+            entered.Release();
+            await release.Task.WaitAsync(token);
+            return Bytes([1]);
+        }));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+
+        // Wait briefly for background disk index warmup to discover the pre-existing file.
+        var warmupDeadline = DateTime.UtcNow.AddSeconds(2);
+        while (DateTime.UtcNow < warmupDeadline)
+        {
+            var slow = Enumerable.Range(0, 4).Select(i =>
+                cache.GetAsync("test", Page($"slow{i}"), OnlineImagePriority.Prefetch, timeout.Token)).ToArray();
+            for (var i = 0; i < 4; i++) await entered.WaitAsync(timeout.Token);
+
+            // Even with all 4 background slots blocked on the network, a disk-cached prefetch returns immediately.
+            var bytes = await cache.GetAsync("test", cachedPage, OnlineImagePriority.Prefetch, timeout.Token)
+                .WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal(new byte[] { 4, 5, 6 }, bytes);
+            release.SetResult();
+            await Task.WhenAll(slow);
+            return;
+        }
+    }
+
+    [Fact]
+    public async Task WriteBehindCache_PersistsAsynchronouslyAndInvalidationPreventsResurrection()
+    {
+        using var folder = new TestFolder();
+        var calls = 0;
+        using (var cache = new OnlineImageCache(folder.Path, new StubHandler((_, _) =>
+        {
+            var n = Interlocked.Increment(ref calls);
+            return Task.FromResult(Bytes([(byte)n, 2, 3]));
+        }), writeThrough: false, prefetchIntervalMs: 0))
+        {
+            var page = Page("wb");
+            var first = await cache.GetAsync("test", page, OnlineImagePriority.Visible, default);
+            Assert.Equal(new byte[] { 1, 2, 3 }, first);
+            await cache.FlushPendingWritesAsync();
+            Assert.Single(Directory.GetFiles(folder.Path, "*.image"));
+
+            await cache.InvalidateAsync("test", page, default);
+            Assert.Empty(Directory.GetFiles(folder.Path, "*.image"));
+
+            var second = await cache.GetAsync("test", page, OnlineImagePriority.Visible, default);
+            Assert.Equal(new byte[] { 2, 2, 3 }, second);
+            Assert.Equal(2, calls);
+        }
+
+        // Dispose must flush pending writes so reopened instances read from disk without network.
+        using var reopened = new OnlineImageCache(folder.Path,
+            new StubHandler((_, _) => throw new InvalidOperationException("Network must not be used")));
+        Assert.Equal(new byte[] { 2, 2, 3 }, await reopened.GetAsync("test", Page("wb"), default));
+    }
+
+    [Fact]
+    public void ComicHttpClient_ConfiguresHttp2WithFallback()
+    {
+        using var client = ComicHttpClient.Create();
+        Assert.Equal(HttpVersion.Version20, client.DefaultRequestVersion);
+        Assert.Equal(HttpVersionPolicy.RequestVersionOrLower, client.DefaultVersionPolicy);
+        using var request = ComicHttpClient.CreateRequest(client, HttpMethod.Get, new Uri("https://example.test/1"));
+        Assert.Equal(HttpVersion.Version20, request.Version);
+        Assert.Equal(HttpVersionPolicy.RequestVersionOrLower, request.VersionPolicy);
+    }
 }

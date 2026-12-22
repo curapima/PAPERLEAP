@@ -44,42 +44,111 @@ public sealed class CopyMangaSource : JsonComicSource
     {
         var settings = Settings;
         var detail = await QueryAsync(settings, $"comic2/{Escape(comicId)}?format=json&platform=3", cancellationToken).ConfigureAwait(false);
-        var groups = Required(detail, "groups", JsonValueKind.Object).EnumerateObject().ToArray();
-        var chapters = new List<OnlineChapter>();
-        foreach (var group in groups.OrderBy(g => g.Name == "default" ? 0 : 1))
-        {
-            var groupId = Text(group.Value, "path_word");
-            if (groupId.Length == 0) groupId = group.Name;
-            var groupName = Text(group.Value, "name");
-            if (groupName.Length == 0 || groupId == "default") groupName = groupId == "default" ? "连载章节" : groupId;
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            var entries = new List<(OnlineChapter Chapter, int Order)>();
-            for (var offset = 0; ;)
+        var groups = Required(detail, "groups", JsonValueKind.Object).EnumerateObject()
+            .OrderBy(g => g.Name == "default" ? 0 : 1)
+            .Select(g =>
             {
-                var result = await QueryAsync(settings,
-                    $"comic/{Escape(comicId)}/group/{Escape(groupId)}/chapters?limit=500&offset={offset}&_update=true&format=json&platform=3",
-                    cancellationToken).ConfigureAwait(false);
+                var groupId = Text(g.Value, "path_word");
+                if (groupId.Length == 0) groupId = g.Name;
+                var groupName = Text(g.Value, "name");
+                if (groupName.Length == 0 || groupId == "default") groupName = groupId == "default" ? "连载章节" : groupId;
+                return (Id: groupId, Name: groupName);
+            }).ToArray();
+
+        if (groups.Length == 0) return [];
+        if (groups.Length == 1)
+            return await FetchGroupAsync(settings, comicId, groups[0].Id, groups[0].Name, cancellationToken).ConfigureAwait(false);
+
+        using var throttle = new SemaphoreSlim(4, 4);
+        var results = await Task.WhenAll(groups.Select(async g =>
+        {
+            await throttle.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try { return await FetchGroupAsync(settings, comicId, g.Id, g.Name, cancellationToken).ConfigureAwait(false); }
+            finally { throttle.Release(); }
+        })).ConfigureAwait(false);
+        return results.SelectMany(list => list).ToArray();
+    }
+
+    private async Task<List<OnlineChapter>> FetchGroupAsync(
+        SourceConnectionSettings settings, string comicId, string groupId, string groupName, CancellationToken cancellationToken)
+    {
+        const int pageSize = 500;
+        var escapedComic = Escape(comicId);
+        var escapedGroup = Escape(groupId);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var entries = new List<(OnlineChapter Chapter, int Order)>();
+
+        Task<JsonElement> FetchSliceAsync(int offset) => QueryAsync(settings,
+            $"comic/{escapedComic}/group/{escapedGroup}/chapters?limit={pageSize}&offset={offset}&_update=true&format=json&platform=3",
+            cancellationToken);
+
+        void Collect(JsonElement[] items, int offset)
+        {
+            var before = seen.Count;
+            foreach (var item in items)
+            {
+                var id = Text(item, "uuid");
+                if (id.Length == 0) throw new InvalidDataException("拷贝漫画返回了无效章节。");
+                if (seen.Add(id)) entries.Add((new(id, Text(item, "name"), groupName), Number(item, "ordered", offset + entries.Count)));
+            }
+            if (seen.Count == before) throw new InvalidDataException("拷贝漫画重复返回同一页目录，请重试或更新源。");
+        }
+
+        var first = await FetchSliceAsync(0).ConfigureAwait(false);
+        var firstItems = Required(first, "list", JsonValueKind.Array).EnumerateArray().ToArray();
+        var total = Number(first, "total", -1);
+        if (firstItems.Length == 0)
+        {
+            if (total > 0) throw new InvalidDataException("拷贝漫画章节分页提前结束，请重试。");
+            return [];
+        }
+
+        Collect(firstItems, 0);
+        var offset = firstItems.Length;
+        var finished = total >= 0 ? offset >= total : firstItems.Length < Number(first, "limit", pageSize);
+        if (!finished && total > pageSize && firstItems.Length == pageSize)
+        {
+            // Fetch remaining fixed-stride pages concurrently when the server supports full 500-item slices.
+            var remainingOffsets = new List<int>();
+            for (var next = pageSize; next < total; next += pageSize) remainingOffsets.Add(next);
+            using var throttle = new SemaphoreSlim(4, 4);
+            var slices = await Task.WhenAll(remainingOffsets.Select(async sliceOffset =>
+            {
+                await throttle.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try { return (Offset: sliceOffset, Result: await FetchSliceAsync(sliceOffset).ConfigureAwait(false)); }
+                finally { throttle.Release(); }
+            })).ConfigureAwait(false);
+
+            foreach (var slice in slices)
+            {
+                var items = Required(slice.Result, "list", JsonValueKind.Array).EnumerateArray().ToArray();
+                if (items.Length == 0)
+                {
+                    if (total > slice.Offset) throw new InvalidDataException("拷贝漫画章节分页提前结束，请重试。");
+                    break;
+                }
+                Collect(items, slice.Offset);
+            }
+        }
+        else if (!finished)
+        {
+            for (; ;)
+            {
+                var result = await FetchSliceAsync(offset).ConfigureAwait(false);
                 var items = Required(result, "list", JsonValueKind.Array).EnumerateArray().ToArray();
-                var total = Number(result, "total", -1);
+                total = Number(result, "total", -1);
                 if (items.Length == 0)
                 {
                     if (total > offset) throw new InvalidDataException("拷贝漫画章节分页提前结束，请重试。");
                     break;
                 }
-                var before = seen.Count;
-                foreach (var item in items)
-                {
-                    var id = Text(item, "uuid");
-                    if (id.Length == 0) throw new InvalidDataException("拷贝漫画返回了无效章节。");
-                    if (seen.Add(id)) entries.Add((new(id, Text(item, "name"), groupName), Number(item, "ordered", offset + entries.Count)));
-                }
-                if (seen.Count == before) throw new InvalidDataException("拷贝漫画重复返回同一页目录，请重试或更新源。");
+                Collect(items, offset);
                 offset += items.Length;
-                if (total >= 0 ? offset >= total : items.Length < Number(result, "limit", 500)) break;
+                if (total >= 0 ? offset >= total : items.Length < Number(result, "limit", pageSize)) break;
             }
-            chapters.AddRange(entries.OrderBy(c => c.Order).Select(c => c.Chapter));
         }
-        return chapters;
+
+        return entries.OrderBy(c => c.Order).Select(c => c.Chapter).ToList();
     }
 
     public override async Task<IReadOnlyList<OnlinePage>> GetPagesAsync(string comicId, string chapterId, CancellationToken cancellationToken)

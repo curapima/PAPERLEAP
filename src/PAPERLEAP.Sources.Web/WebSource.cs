@@ -45,7 +45,7 @@ public abstract partial class WebSource : IConfigurableComicSource
         if (uri.Scheme is not ("http" or "https")) throw new InvalidDataException("无效漫画源地址。");
         for (var redirects = 0; redirects < 4; redirects++)
         {
-            using var request = new HttpRequestMessage(body is null ? HttpMethod.Get : HttpMethod.Post, uri);
+            using var request = ComicHttpClient.CreateRequest(_client, body is null ? HttpMethod.Get : HttpMethod.Post, uri);
             request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
             request.Headers.TryAddWithoutValidation("Referer", Website.AbsoluteUri);
             request.Headers.TryAddWithoutValidation("Accept-Language", "zh-TW,zh;q=0.9,en;q=0.5");

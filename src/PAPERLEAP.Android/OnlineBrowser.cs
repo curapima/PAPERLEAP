@@ -38,6 +38,7 @@ internal sealed partial class OnlineBrowser : LinearLayout
     private IComicSource _source;
     private CancellationTokenSource _request = new();
     private CancellationTokenSource _coverRequest = new();
+    private CancellationTokenSource? _resumeSpeculation;
     private ChapterPrefetch? _adjacent, _entrance;
     private LinearLayout? _detail;
     private BookEntry? _detailBook;
@@ -135,6 +136,7 @@ internal sealed partial class OnlineBrowser : LinearLayout
     public bool Back()
     {
         if (_closed || _detail is null) return false;
+        CancelResumeSpeculation();
         NextRequest();
         RemoveView(_detail);
         _detail = null;
@@ -160,6 +162,7 @@ internal sealed partial class OnlineBrowser : LinearLayout
         _closed = true;
         _accountDialog?.Dismiss();
         _refreshProgress = null;
+        CancelResumeSpeculation();
         CancelChapterPrefetch();
         _request.Cancel();
         _request.Dispose();
@@ -173,6 +176,15 @@ internal sealed partial class OnlineBrowser : LinearLayout
         _entrance?.Cancel();
         _adjacent?.Cancel();
         _entrance = _adjacent = null;
+    }
+
+    private void CancelResumeSpeculation()
+    {
+        var current = _resumeSpeculation;
+        _resumeSpeculation = null;
+        if (current == null) return;
+        current.Cancel();
+        current.Dispose();
     }
 
     private CancellationToken NextRequest(ChapterPrefetch? entering = null)
@@ -316,12 +328,39 @@ internal sealed partial class OnlineBrowser : LinearLayout
     private async Task LoadChaptersAsync(LinearLayout detail, IComicSource source, BookEntry entry,
         TextView status, TextView save, bool resume)
     {
+        CancelResumeSpeculation();
         var token = NextRequest();
         ShowNotice(status, $"正在读取{source.Name}的目录…");
+        CancellationTokenSource? speculativeCts = null;
         try
         {
             await Downloads.Ready;
             token.ThrowIfCancellationRequested();
+            var scope = AccountSettings.CacheScope(source);
+            var metered = source is IAccountComicSource;
+            Task<IReadOnlyList<OnlinePage>>? speculativePages = null;
+            if (resume && !string.IsNullOrEmpty(entry.ChapterId) &&
+                Downloads.Find(source, entry.ComicId!, entry.ChapterId) is not { Complete: true } &&
+                !ResumeCache.HasFreshPages(scope, entry.ComicId!, entry.ChapterId))
+            {
+                speculativeCts = _resumeSpeculation = new CancellationTokenSource();
+                var warmToken = speculativeCts.Token;
+                var resumeChapterId = entry.ChapterId;
+                speculativePages = Task.Run(async () =>
+                {
+                    var list = await source.GetPagesAsync(entry.ComicId!, resumeChapterId, warmToken)
+                        .ConfigureAwait(false);
+                    if (!metered && list.Count > 0 && !warmToken.IsCancellationRequested)
+                    {
+                        var index = entry.ResumeIndex(list.Count);
+                        _ = OnlineBook.WarmPageAsync(scope, list[index], warmToken);
+                        if (index + 1 < list.Count)
+                            _ = OnlineBook.PrefetchAsync(scope, list[index + 1], warmToken);
+                    }
+                    return list;
+                }, warmToken);
+            }
+
             var directory = await ResumeCache.ChaptersAsync(source, entry.ComicId!,
                 resume ? entry.ChapterId : null, token);
             var chapters = await Task.Run(() => new OnlineChapters(directory, entry.ChapterId), token);
@@ -392,8 +431,13 @@ internal sealed partial class OnlineBrowser : LinearLayout
                 args.Handled = true;
                 main.QueueChapters(entry, source, chapters.Group, adapter[args.Position]);
             };
-            Downloads.Changed += adapter.NotifyDataSetChanged;
-            detail.ViewDetachedFromWindow += (_, _) => Downloads.Changed -= adapter.NotifyDataSetChanged;
+            void RefreshDownloads()
+            {
+                adapter.RefreshDownloads();
+                adapter.NotifyDataSetChanged();
+            }
+            Downloads.Changed += RefreshDownloads;
+            detail.ViewDetachedFromWindow += (_, _) => Downloads.Changed -= RefreshDownloads;
             _refreshProgress = () =>
             {
                 // Only a successfully rendered page updates the shelf.
@@ -406,9 +450,19 @@ internal sealed partial class OnlineBrowser : LinearLayout
                 adapter.NotifyDataSetChanged();
             };
             DisplayGroup();
-            if (resume && chapters.Last is not null) Read(chapters.Last, continuing: true);
-            else if (resume && entry.ChapterId is not null)
-                ShowNotice(status, "上次阅读的章节已不在目录中，请重新选择。");
+            if (resume && chapters.Last is not null)
+            {
+                var preloaded = chapters.Last.Id == entry.ChapterId &&
+                    speculativePages is { IsFaulted: false, IsCanceled: false } ? speculativePages : null;
+                if (preloaded == null) CancelResumeSpeculation();
+                Read(chapters.Last, continuing: true, preloaded: preloaded);
+            }
+            else
+            {
+                CancelResumeSpeculation();
+                if (resume && entry.ChapterId is not null)
+                    ShowNotice(status, "上次阅读的章节已不在目录中，请重新选择。");
+            }
 
             void PickGroup()
             {
@@ -418,6 +472,7 @@ internal sealed partial class OnlineBrowser : LinearLayout
                         (_, args) =>
                         {
                             if (_closed || _detail != detail) return;
+                            CancelResumeSpeculation();
                             NextRequest();
                             status.Visibility = ViewStates.Gone;
                             chapters.GroupIndex = args.Which;
@@ -437,31 +492,45 @@ internal sealed partial class OnlineBrowser : LinearLayout
                 start.Text = chapters.Start == chapters.Last ? "继续阅读" : "开始阅读";
             }
 
-            void Read(OnlineChapter chapter, bool fromEnd = false, bool continuing = false)
+            void Read(OnlineChapter chapter, bool fromEnd = false, bool continuing = false,
+                Task<IReadOnlyList<OnlinePage>>? preloaded = null)
             {
-                if (_closed || _detail != detail) return;
+                if (_closed || _detail != detail)
+                {
+                    ((MainActivity)_activity).EndChapterSwitch();
+                    return;
+                }
                 var group = chapters.Group;
                 var position = Array.IndexOf(group, chapter);
-                if (position < 0) return;
+                if (position < 0)
+                {
+                    ((MainActivity)_activity).EndChapterSwitch();
+                    return;
+                }
+                if (preloaded == null) CancelResumeSpeculation();
                 _ = ReadAsync(source, entry, group, status, new ReadingOrder("章",
                     group.Select(c => c.Title).ToArray(), position, i => Read(group[i]))
                 {
                     OpenPrevious = position > 0 ? () => Read(group[position - 1], true) : null,
                     StartBackward = fromEnd
-                }, continuing);
+                }, continuing, preloaded);
             }
         }
         catch (Exception error) when (!token.IsCancellationRequested)
         {
+            if (_resumeSpeculation == speculativeCts) CancelResumeSpeculation();
             ShowNotice(status, ErrorText(error));
             detail.AddView(Pill("重新获取目录", () => Open(entry, resume)), Fill, Dp(44));
             detail.AddView(Pill("查看离线下载", () => ((MainActivity)_activity).DownloadCenter(entry.Id)), Fill, Dp(44));
         }
-        catch (Exception) when (token.IsCancellationRequested) { }
+        catch (Exception) when (token.IsCancellationRequested)
+        {
+            if (_resumeSpeculation == speculativeCts) CancelResumeSpeculation();
+        }
     }
 
     private async Task ReadAsync(IComicSource source, BookEntry entry, OnlineChapter[] group,
-        TextView status, ReadingOrder order, bool resume)
+        TextView status, ReadingOrder order, bool resume, Task<IReadOnlyList<OnlinePage>>? preloaded = null)
     {
         var chapter = group[order.Position];
         var comic = entry.ComicId!;
@@ -480,7 +549,7 @@ internal sealed partial class OnlineBrowser : LinearLayout
             else
             {
                 var metered = source is IAccountComicSource;
-                var pages = await ResumeCache.PagesAsync(source, scope, comic, chapter.Id, resume, entering, token);
+                var pages = await ResumeCache.PagesAsync(source, scope, comic, chapter.Id, resume, entering, token, preloaded);
                 token.ThrowIfCancellationRequested();
                 book = new OnlineBook(scope, pages, metered);
                 var position = order.Position;
@@ -514,10 +583,22 @@ internal sealed partial class OnlineBrowser : LinearLayout
         }
         catch (Exception error) when (!token.IsCancellationRequested)
         {
+            CancelResumeSpeculation();
             CancelChapterPrefetch();
+            ((MainActivity)_activity).EndChapterSwitch();
             ShowNotice(status, ErrorText(error));
         }
-        catch (Exception) when (token.IsCancellationRequested) { }
+        catch (Exception) when (token.IsCancellationRequested)
+        {
+            CancelResumeSpeculation();
+            ((MainActivity)_activity).EndChapterSwitch();
+        }
+    }
+
+    public void CancelPendingRequest()
+    {
+        CancelResumeSpeculation();
+        NextRequest();
     }
 
     private static string GroupName(string name) => name switch
@@ -606,25 +687,51 @@ internal sealed partial class OnlineBrowser : LinearLayout
         : BaseAdapter<OnlineChapter>
     {
         private OnlineChapter[] _visible = [];
+        private Dictionary<string, bool> _downloadComplete = new(StringComparer.Ordinal);
         public string Filter { get; set; } = "";
-        public void Rebuild() => _visible = Enumerable.Range(0, chapters.Group.Length).Select(i => chapters[i])
-            .Where(c => c.Title.Contains(Filter, StringComparison.OrdinalIgnoreCase)).ToArray();
+
+        public void RefreshDownloads()
+        {
+            var scope = AccountSettings.CacheScope(source);
+            var map = new Dictionary<string, bool>(StringComparer.Ordinal);
+            foreach (var state in Downloads.Store.Snapshot())
+            {
+                if (state.Info.Scope == scope && state.Info.Comic == comic)
+                    map[state.Info.Chapter.Id] = state.Complete;
+            }
+            _downloadComplete = map;
+        }
+
+        public void Rebuild()
+        {
+            RefreshDownloads();
+            _visible = Enumerable.Range(0, chapters.Group.Length).Select(i => chapters[i])
+                .Where(c => c.Title.Contains(Filter, StringComparison.OrdinalIgnoreCase)).ToArray();
+        }
+
         public override OnlineChapter this[int position] => _visible[position];
         public override int Count => _visible.Length;
         public override long GetItemId(int position) => position;
 
         public override View GetView(int position, View? convertView, ViewGroup? parent)
         {
-            var label = convertView as TextView ?? owner.Label("", 13, Ink);
+            var label = convertView as TextView;
+            if (label is null)
+            {
+                label = owner.Label("", 13, Ink);
+                label.Background = owner.Rounded(Mist, 12);
+                label.SetHeight(owner.Dp(54));
+                label.SetPadding(owner.Dp(6), 0, owner.Dp(6), 0);
+                label.Gravity = GravityFlags.Center;
+                label.SetMaxLines(2);
+            }
             var chapter = this[position];
-            var cached = Downloads.Find(source, comic, chapter.Id);
-            label.Text = cached == null ? chapter.Title : (cached.Complete ? "✓ " : "↓ ") + chapter.Title;
-            label.SetTextColor(chapters.Last == chapter ? Rose : Ink);
-            label.Background = owner.Rounded(chapters.Last == chapter ? Blush : Mist, 12);
-            label.SetHeight(owner.Dp(54));
-            label.SetPadding(owner.Dp(6), 0, owner.Dp(6), 0);
-            label.Gravity = GravityFlags.Center;
-            label.SetMaxLines(2);
+            var isLast = chapters.Last == chapter;
+            label.Text = _downloadComplete.TryGetValue(chapter.Id, out var complete)
+                ? (complete ? "✓ " : "↓ ") + chapter.Title
+                : chapter.Title;
+            label.SetTextColor(isLast ? Rose : Ink);
+            ((GradientDrawable)label.Background!).SetColor(isLast ? Blush : Mist);
             return label;
         }
     }
@@ -669,10 +776,16 @@ internal sealed partial class OnlineBrowser : LinearLayout
         {
             if (_id == entry.Id && (Drawable is not null || _pending is { IsCancellationRequested: false })) return;
             _pending?.Cancel();
-            using var request = _pending = CancellationTokenSource.CreateLinkedTokenSource(token);
+            _pending = null;
             _id = entry.Id;
+            if (OnlineBook.TryGetCachedCover(entry) is { } cached)
+            {
+                SetImageBitmap(cached);
+                return;
+            }
+            using var request = _pending = CancellationTokenSource.CreateLinkedTokenSource(token);
             BindTitle(entry.Title);
-            using var bitmap = await CoverAsync(entry, request.Token);
+            var bitmap = await CoverAsync(entry, request.Token);
             if (_pending != request) return;
             _pending = null;
             if (!request.IsCancellationRequested && bitmap is not null) SetImageBitmap(bitmap);

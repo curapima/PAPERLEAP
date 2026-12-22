@@ -24,18 +24,24 @@ internal sealed partial class ReaderView : FrameLayout
     private readonly SeekBar _seek;
     private readonly int _count;
     private CancellationTokenSource? _request;
-    private int _page, _layout;
-    private bool _rtl, _singleCover, _fitWidth, _closed, _seeking, _backward;
+    private int _page, _layout, _viewportWidth, _viewportHeight, _neighborPosted;
+    private bool _rtl, _singleCover, _fitWidth, _closed, _seeking, _backward, _controlsDirty;
 
-    private ReaderMode Mode => _layout == 2 || (_layout == 0 && Width > Height)
+    private int ViewportWidth => Width > 0 ? Width : _viewportWidth;
+    private int ViewportHeight => Height > 0 ? Height : _viewportHeight;
+
+    private ReaderMode Mode => _layout == 2 || (_layout == 0 && ViewportWidth > ViewportHeight)
         ? ReaderMode.DoublePage : ReaderMode.SinglePage;
 
     public ReaderView(Activity activity, IBook book, string title, int startIndex, Action<int> onProgress,
-        Action onBack, ReadingOrder? order) : base(activity)
+        Action onBack, ReadingOrder? order, int initialWidth = 0, int initialHeight = 0) : base(activity)
     {
         _count = book.Count;
         _page = Math.Clamp(startIndex, 0, Math.Max(0, _count - 1));
+        _viewportWidth = initialWidth;
+        _viewportHeight = initialHeight;
         _buffer = new ReaderBuffer(book);
+        _buffer.NeighborReady += ScheduleNeighborRefresh;
         _onProgress = onProgress;
         _order = order;
         _backward = order?.StartBackward == true;
@@ -144,6 +150,14 @@ internal sealed partial class ReaderView : FrameLayout
             options.AddView(button, new LinearLayout.LayoutParams(0, Dp(48), 1));
         _bottom.AddView(options);
         AddView(_bottom, new LayoutParams(Fill, Wrap, GravityFlags.Bottom));
+
+        // Kick off loading immediately when viewport size is already known instead of
+        // waiting for the first Android measure/layout + Post() cycle.
+        if (_viewportWidth > 0 && _viewportHeight > 0)
+        {
+            UpdateOptions();
+            Show(_page);
+        }
     }
 
     private int Dp(int value) => (int)Math.Round(value * Resources!.DisplayMetrics!.Density);
@@ -193,14 +207,30 @@ internal sealed partial class ReaderView : FrameLayout
 
     private void SetControls(bool visible)
     {
+        if (visible && _controlsDirty)
+        {
+            _controlsDirty = false;
+            _seek.Progress = _page;
+            UpdateCounter(_page);
+        }
         _top.Visibility = _bottom.Visibility = visible ? ViewStates.Visible : ViewStates.Invisible;
     }
 
     protected override void OnSizeChanged(int w, int h, int oldw, int oldh)
     {
         base.OnSizeChanged(w, h, oldw, oldh);
+        if (w <= 0 || h <= 0) return;
+        bool changed = w != _viewportWidth || h != _viewportHeight;
+        _viewportWidth = w;
+        _viewportHeight = h;
         // Let both bars finish layout before changing the counter and slider direction.
-        if (w > 0 && h > 0) Post(RefreshLayout);
+        if (changed) Post(RefreshLayout);
+        else Post(() =>
+        {
+            if (_closed) return;
+            UpdateOptions();
+            RefreshNeighbors();
+        });
     }
 
     private void RefreshLayout()
@@ -211,6 +241,29 @@ internal sealed partial class ReaderView : FrameLayout
     }
 
     private PageSpread Spread(int page) => SpreadPlanner.Create(page, _count, Mode, _rtl, _singleCover);
+
+    private void ScheduleNeighborRefresh()
+    {
+        if (_closed || Interlocked.Exchange(ref _neighborPosted, 1) != 0) return;
+        Post(RefreshNeighbors);
+    }
+
+    private void RefreshNeighbors()
+    {
+        Volatile.Write(ref _neighborPosted, 0);
+        if (_closed || _count == 0 || ViewportWidth <= 0 || ViewportHeight <= 0) return;
+        var current = Spread(_page);
+        var prevAnchor = SpreadPlanner.PreviousAnchor(_page, Mode, _singleCover);
+        var nextAnchor = SpreadPlanner.NextAnchor(_page, _count, Mode, _singleCover);
+        PageImage<DecodedPage>[]? prev = null, next = null;
+        if (prevAnchor != current.AnchorPage &&
+            _buffer.TryPeek(Spread(prevAnchor), ViewportWidth, ViewportHeight, out var prevPages))
+            prev = prevPages;
+        if (nextAnchor != current.AnchorPage &&
+            _buffer.TryPeek(Spread(nextAnchor), ViewportWidth, ViewportHeight, out var nextPages))
+            next = nextPages;
+        _surface.SetNeighbors(prev, next);
+    }
 
     private void UpdateCounter(int page)
     {
@@ -262,8 +315,16 @@ internal sealed partial class ReaderView : FrameLayout
         // Keep the precise page while rotating, even if the spread starts one page earlier.
         if (page != _page) _backward = page < _page;
         _page = page;
-        _seek.Progress = page;
-        UpdateCounter(page);
+        if (_bottom.Visibility == ViewStates.Visible)
+        {
+            _controlsDirty = false;
+            _seek.Progress = page;
+            UpdateCounter(page);
+        }
+        else
+        {
+            _controlsDirty = true;
+        }
         _request?.Cancel();
         _request = new CancellationTokenSource();
         _ = DisplayAsync(page, _request, turn);
@@ -272,46 +333,57 @@ internal sealed partial class ReaderView : FrameLayout
     private async Task DisplayAsync(int page, CancellationTokenSource request, PageTurn? turn)
     {
         var token = request.Token;
-        _status.Visibility = ViewStates.Gone;
+        if (_status.Visibility != ViewStates.Gone) _status.Visibility = ViewStates.Gone;
         try
         {
+            var width = ViewportWidth;
+            var height = ViewportHeight;
             var spread = Spread(page);
-            var view = new ReadingWindow(spread, Mode, _rtl, _singleCover, _backward, Width, Height);
+            var view = new ReadingWindow(spread, Mode, _rtl, _singleCover, _backward, width, height);
             var load = _buffer.NavigateAsync(view, token);
-            if (!load.IsCompleted && await Task.WhenAny(load, Task.Delay(200, token)) != load &&
-                !token.IsCancellationRequested)
+            PageImage<DecodedPage>[] pages;
+            if (load.IsCompletedSuccessfully)
             {
-                _status.Text = "加载中…";
-                _status.Enabled = false;
-                _status.Visibility = ViewStates.Visible;
+                pages = load.Result;
             }
-            var pages = await load;
+            else
+            {
+                if (!load.IsCompleted && await Task.WhenAny(load, Task.Delay(200, token)) != load &&
+                    !token.IsCancellationRequested)
+                {
+                    _status.Text = "加载中…";
+                    _status.Enabled = false;
+                    _status.Visibility = ViewStates.Visible;
+                }
+                pages = await load;
+            }
             if (token.IsCancellationRequested)
             {
                 ReaderBuffer.Release(pages);
                 return;
             }
-            _status.Visibility = ViewStates.Gone;
+            if (_status.Visibility != ViewStates.Gone) _status.Visibility = ViewStates.Gone;
             _surface.SetPages(pages, _fitWidth, spread.AnchorPage, turn);
+            RefreshNeighbors();
             _onProgress(page);
             _order?.Prefetch?.Invoke(spread.AnchorPage, view.Backward);
 
-            var enhance = EnhanceAsync(token);
+            var enhance = _quality != Quality.Original ? EnhanceAsync(token) : ResetSettingsLabel();
             var next = SpreadPlanner.NextAnchor(page, _count, Mode, _singleCover);
             if (!_buffer.IsOnline && next != spread.AnchorPage &&
-                pages.Sum(p => (long)p.Value.ByteCount) <= ReaderBuffer.PrefetchBytes)
+                pages.Sum(p => p.Value.ByteCount) <= ReaderBuffer.PrefetchBytes)
             {
                 // Let rapid swipes settle before starting another local render.
                 try
                 {
                     await Task.Delay(180, token);
                     token.ThrowIfCancellationRequested();
-                    var preload = RenderRequest.For(Spread(next), Width, Height);
+                    var preload = RenderRequest.For(Spread(next), width, height);
                     await _buffer.PrefetchLocalAsync(preload, token);
                 }
                 catch (Exception) { /* A failed prediction should never obscure a visible page. */ }
             }
-            await enhance;
+            if (enhance != null) await enhance;
         }
         catch (Exception error)
         {
@@ -338,6 +410,7 @@ internal sealed partial class ReaderView : FrameLayout
     {
         if (_closed) return;
         _closed = true;
+        _buffer.NeighborReady -= ScheduleNeighborRefresh;
         _request?.Cancel();
         _surface.SetPages([], false);
         PageEnhancer.Trim();

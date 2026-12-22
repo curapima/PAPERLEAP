@@ -26,21 +26,28 @@ public sealed class OnlineImageCache : IDisposable
     private readonly string _directory;
     private readonly long _budget;
     private readonly long _memoryBudget;
+    private readonly bool _writeThrough;
     private readonly HttpClient _client;
     private readonly Dictionary<string, ImageGate> _locks = new(StringComparer.Ordinal);
-    private readonly SemaphoreSlim _downloads = new(6, 6);
-    private readonly SemaphoreSlim _backgroundSlots = new(4, 4);
+    private readonly SemaphoreSlim _downloads;
+    private readonly SemaphoreSlim _backgroundSlots;
+    private readonly SemaphoreSlim _diskWriters = new(2, 2);
     private readonly RequestPacer _standardPacer = new(TimeSpan.FromMilliseconds(350));
-    private readonly RequestPacer _prefetchPacer = new(TimeSpan.FromMilliseconds(80));
+    private readonly RequestPacer _prefetchPacer;
+    private readonly RequestPacer _throttledPrefetchPacer = new(TimeSpan.FromMilliseconds(250));
     private readonly object _indexGate = new();
     private readonly object _memoryGate = new();
+    private readonly object _writeGate = new();
     private readonly Dictionary<string, DateTimeOffset> _cooldowns = new();
+    private readonly Dictionary<string, long> _throttledHosts = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, DiskEntry> _diskIndex = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, PendingWrite> _pendingWrites = new(StringComparer.Ordinal);
     private readonly LinkedList<MemoryEntry> _memoryLru = new();
     private readonly Dictionary<string, LinkedListNode<MemoryEntry>> _memoryMap = new(StringComparer.Ordinal);
     private long _trackedDiskBytes;
     private bool _diskIndexInitialized;
     private long _memoryUsedBytes;
+    private bool _disposed;
 
     public string DirectoryPath => _directory;
 
@@ -48,6 +55,12 @@ public sealed class OnlineImageCache : IDisposable
     {
         public long Length { get; set; } = length;
         public long LastWriteTicks { get; set; } = lastWriteTicks;
+    }
+
+    private sealed class PendingWrite(CancellationTokenSource cancel)
+    {
+        public CancellationTokenSource Cancel { get; } = cancel;
+        public Task Task { get; set; } = Task.CompletedTask;
     }
 
     private sealed record MemoryEntry(string Key, byte[] Data);
@@ -101,14 +114,42 @@ public sealed class OnlineImageCache : IDisposable
         }
     }
 
-    public OnlineImageCache(string directory, HttpMessageHandler? handler = null, long budgetBytes = 1024L * 1024 * 1024)
+    public OnlineImageCache(
+        string directory,
+        HttpMessageHandler? handler = null,
+        long budgetBytes = 1024L * 1024 * 1024,
+        int maxDownloads = 6,
+        int maxBackground = 4,
+        int prefetchIntervalMs = 80,
+        long hotMemoryBudgetBytes = MaxHotMemoryBytes,
+        bool writeThrough = true)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxDownloads, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxBackground, 1);
+        ArgumentOutOfRangeException.ThrowIfNegative(prefetchIntervalMs);
         _directory = directory;
         _budget = budgetBytes;
-        _memoryBudget = Math.Min(MaxHotMemoryBytes, Math.Max(0, budgetBytes));
+        _memoryBudget = Math.Min(Math.Max(0, hotMemoryBudgetBytes), Math.Max(0, budgetBytes));
+        _writeThrough = writeThrough;
+        _downloads = new SemaphoreSlim(maxDownloads, maxDownloads);
+        _backgroundSlots = new SemaphoreSlim(maxBackground, maxBackground);
+        _prefetchPacer = new RequestPacer(TimeSpan.FromMilliseconds(prefetchIntervalMs));
         Directory.CreateDirectory(directory);
         _client = handler is null ? ComicHttpClient.Create() : new HttpClient(handler);
         _client.Timeout = Timeout.InfiniteTimeSpan;
+        _ = Task.Run(EnsureDiskIndexLoaded);
+    }
+
+    public void WarmIndex() => _ = Task.Run(EnsureDiskIndexLoaded);
+
+    public void TrimMemory()
+    {
+        lock (_memoryGate)
+        {
+            _memoryMap.Clear();
+            _memoryLru.Clear();
+            _memoryUsedBytes = 0;
+        }
     }
 
     public Task<byte[]> GetAsync(string sourceId, OnlinePage page, CancellationToken cancellationToken) =>
@@ -131,6 +172,24 @@ public sealed class OnlineImageCache : IDisposable
         if (TryGetFromMemory(hex, out var hotBytes))
         {
             return hotBytes!;
+        }
+
+        // Local offline/disk cache hits never need to wait behind slow background network slots.
+        var fileName = hex + ".image";
+        if (OfflinePath(page) is { } offlinePath)
+        {
+            var offlineHit = SynchronizationContext.Current is not null
+                ? await Task.Run(() => TryReadLocalFileAsync(offlinePath, null, hex, cancellationToken), cancellationToken).ConfigureAwait(false)
+                : await TryReadLocalFileAsync(offlinePath, null, hex, cancellationToken).ConfigureAwait(false);
+            if (offlineHit is not null) return offlineHit;
+        }
+        else if (IsKnownOnDisk(fileName))
+        {
+            var diskPath = Path.Combine(_directory, fileName);
+            var diskHit = SynchronizationContext.Current is not null
+                ? await Task.Run(() => TryReadLocalFileAsync(diskPath, fileName, hex, cancellationToken), cancellationToken).ConfigureAwait(false)
+                : await TryReadLocalFileAsync(diskPath, fileName, hex, cancellationToken).ConfigureAwait(false);
+            if (diskHit is not null) return diskHit;
         }
 
         // Queue speculative work before taking the image lock. A jump to a queued page can
@@ -167,6 +226,48 @@ public sealed class OnlineImageCache : IDisposable
         }
     }
 
+    private async Task<byte[]?> TryReadLocalFileAsync(
+        string path, string? trackedFileName, string hex, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var stream = new FileStream(
+                path,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read | FileShare.Delete,
+                bufferSize: 64 * 1024,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
+            var length = stream.Length;
+            if (length is <= 0 or > MaxImageBytes)
+            {
+                stream.Close();
+                try { File.Delete(path); } catch (IOException) { }
+                if (trackedFileName != null) RemoveDiskEntry(trackedFileName);
+                return null;
+            }
+
+            var bytes = new byte[(int)length];
+            await stream.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
+            if (trackedFileName != null)
+            {
+                var now = DateTime.UtcNow;
+                if (TouchDiskEntry(trackedFileName, length, now.Ticks))
+                {
+                    _ = Task.Run(() => { try { File.SetLastWriteTimeUtc(path, now); } catch (IOException) { } });
+                }
+            }
+
+            PutInMemory(hex, bytes);
+            return bytes;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or EndOfStreamException)
+        {
+            if (trackedFileName != null) RemoveDiskEntry(trackedFileName);
+            return null;
+        }
+    }
+
     private async Task<byte[]> LoadAsync(
         string sourceId, OnlinePage page, string hex, OnlineImagePriority priority, CancellationToken cancellationToken,
         CancellationToken queueToken)
@@ -181,53 +282,34 @@ public sealed class OnlineImageCache : IDisposable
                 return hotBytes!;
             }
 
-            if (OfflinePath(page) is { } offline && File.Exists(offline))
+            if (OfflinePath(page) is { } offline)
             {
-                var offlineInfo = new FileInfo(offline);
-                if (offlineInfo.Length is > 0 and <= MaxImageBytes)
-                {
-                    var bytes = await File.ReadAllBytesAsync(offline, cancellationToken).ConfigureAwait(false);
-                    PutInMemory(hex, bytes);
-                    return bytes;
-                }
-
-                try { File.Delete(offline); } catch (IOException) { }
+                var offlineBytes = await TryReadLocalFileAsync(offline, null, hex, cancellationToken).ConfigureAwait(false);
+                if (offlineBytes is not null) return offlineBytes;
             }
 
-            if (File.Exists(path))
+            if (ShouldProbeDisk(fileName))
             {
-                var info = new FileInfo(path);
-                if (info.Length is > 0 and <= MaxImageBytes)
+                var diskBytes = await TryReadLocalFileAsync(path, fileName, hex, cancellationToken).ConfigureAwait(false);
+                if (diskBytes is not null) return diskBytes;
+            }
+
+            if (priority == OnlineImagePriority.Standard)
+                await _standardPacer.WaitAsync(cancellationToken).ConfigureAwait(false);
+            else if (priority == OnlineImagePriority.Prefetch)
+            {
+                var pacer = IsHostThrottled(page.Url.Authority) ? _throttledPrefetchPacer : _prefetchPacer;
+                try { await pacer.WaitAsync(queueToken).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                 {
-                    var bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
-                    var now = DateTime.UtcNow;
-                    if (TouchDiskEntry(fileName, info.Length, now.Ticks))
-                    {
-                        try { File.SetLastWriteTimeUtc(path, now); } catch (IOException) { }
-                    }
-
-                    PutInMemory(hex, bytes);
-                    return bytes;
+                    // Now visible. Continue directly to download slot acquisition.
                 }
-
-                try { File.Delete(path); } catch (IOException) { }
-                RemoveDiskEntry(fileName);
             }
 
             await _downloads.WaitAsync(cancellationToken).ConfigureAwait(false);
             byte[] data;
             try
             {
-                if (priority == OnlineImagePriority.Standard)
-                    await _standardPacer.WaitAsync(cancellationToken).ConfigureAwait(false);
-                else if (priority == OnlineImagePriority.Prefetch)
-                {
-                    try { await _prefetchPacer.WaitAsync(queueToken).ConfigureAwait(false); }
-                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-                    {
-                        // Now visible. Continue with the same image lock and download slot.
-                    }
-                }
                 data = await DownloadAsync(sourceId, page, cancellationToken).ConfigureAwait(false);
             }
             finally
@@ -237,21 +319,14 @@ public sealed class OnlineImageCache : IDisposable
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
+            if (!_writeThrough && priority != OnlineImagePriority.Standard)
             {
-                await File.WriteAllBytesAsync(temp, data, cancellationToken).ConfigureAwait(false);
-                File.Move(temp, path, true);
-                RecordWriteAndTrimIfNeeded(fileName, data.LongLength, DateTime.UtcNow.Ticks);
-            }
-            finally
-            {
-                if (File.Exists(temp))
-                {
-                    try { File.Delete(temp); } catch (IOException) { }
-                }
+                PutInMemory(hex, data);
+                EnqueueDiskWrite(hex, fileName, path, data);
+                return data;
             }
 
+            await WriteFileAtomicAsync(fileName, path, data, cancellationToken).ConfigureAwait(false);
             PutInMemory(hex, data);
             return data;
         }
@@ -262,6 +337,79 @@ public sealed class OnlineImageCache : IDisposable
         }
     }
 
+    private async Task WriteFileAtomicAsync(string fileName, string path, byte[] data, CancellationToken cancellationToken)
+    {
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        var moved = false;
+        try
+        {
+            await File.WriteAllBytesAsync(temp, data, cancellationToken).ConfigureAwait(false);
+            File.Move(temp, path, true);
+            moved = true;
+            RecordWriteAndTrimIfNeeded(fileName, data.LongLength, DateTime.UtcNow.Ticks);
+        }
+        finally
+        {
+            if (!moved)
+            {
+                try { File.Delete(temp); } catch (IOException) { }
+            }
+        }
+    }
+
+    private void EnqueueDiskWrite(string hex, string fileName, string path, byte[] data)
+    {
+        PendingWrite entry;
+        CancellationTokenSource? previous = null;
+        lock (_writeGate)
+        {
+            if (_disposed) return;
+            if (_pendingWrites.TryGetValue(hex, out var existing)) previous = existing.Cancel;
+            entry = new PendingWrite(new CancellationTokenSource());
+            _pendingWrites[hex] = entry;
+        }
+
+        previous?.Cancel();
+        var token = entry.Cancel.Token;
+        entry.Task = Task.Run(async () =>
+        {
+            try
+            {
+                await _diskWriters.WaitAsync(token).ConfigureAwait(false);
+                try
+                {
+                    token.ThrowIfCancellationRequested();
+                    await WriteFileAtomicAsync(fileName, path, data, token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _diskWriters.Release();
+                }
+            }
+            catch (Exception) { /* Best-effort cache write; data is already live in memory. */ }
+            finally
+            {
+                lock (_writeGate)
+                {
+                    if (_pendingWrites.TryGetValue(hex, out var current) && ReferenceEquals(current, entry))
+                        _pendingWrites.Remove(hex);
+                }
+                entry.Cancel.Dispose();
+            }
+        });
+    }
+
+    public async Task FlushPendingWritesAsync(CancellationToken cancellationToken = default)
+    {
+        Task[] tasks;
+        lock (_writeGate)
+        {
+            tasks = _pendingWrites.Values.Select(w => w.Task).ToArray();
+        }
+        if (tasks.Length > 0)
+            await Task.WhenAll(tasks).WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     private sealed class RequestPacer(TimeSpan interval)
     {
         private readonly SemaphoreSlim _gate = new(1, 1);
@@ -269,6 +417,7 @@ public sealed class OnlineImageCache : IDisposable
 
         public async Task WaitAsync(CancellationToken token)
         {
+            if (interval <= TimeSpan.Zero) return;
             await _gate.WaitAsync(token).ConfigureAwait(false);
             try
             {
@@ -324,6 +473,17 @@ public sealed class OnlineImageCache : IDisposable
         var gate = await EnterImageAsync(hex, cancellationToken).ConfigureAwait(false);
         try
         {
+            PendingWrite? pending = null;
+            lock (_writeGate)
+            {
+                if (_pendingWrites.TryGetValue(hex, out pending)) pending.Cancel.Cancel();
+            }
+            if (pending != null)
+            {
+                try { await pending.Task.WaitAsync(cancellationToken).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
+            }
+
             RemoveFromMemory(hex);
             try { File.Delete(Path.Combine(_directory, fileName)); } catch (IOException) { }
             RemoveDiskEntry(fileName);
@@ -400,6 +560,32 @@ public sealed class OnlineImageCache : IDisposable
                 _memoryLru.Remove(existing);
                 _memoryUsedBytes -= existing.Value.Data.LongLength;
             }
+        }
+    }
+
+    private void EnsureDiskIndexLoaded()
+    {
+        lock (_indexGate) EnsureDiskIndexLoadedLocked();
+    }
+
+    private bool IsKnownOnDisk(string fileName)
+    {
+        lock (_indexGate) return _diskIndexInitialized && _diskIndex.ContainsKey(fileName);
+    }
+
+    private bool ShouldProbeDisk(string fileName)
+    {
+        lock (_indexGate) return !_diskIndexInitialized || _diskIndex.ContainsKey(fileName);
+    }
+
+    private bool IsHostThrottled(string authority)
+    {
+        lock (_cooldowns)
+        {
+            if (!_throttledHosts.TryGetValue(authority, out var at)) return false;
+            if (Stopwatch.GetElapsedTime(at) < TimeSpan.FromMinutes(5)) return true;
+            _throttledHosts.Remove(authority);
+            return false;
         }
     }
 
@@ -565,7 +751,7 @@ public sealed class OnlineImageCache : IDisposable
                 HttpResponseMessage? response = null;
                 for (var redirects = 0; ; redirects++)
                 {
-                    using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+                    using var request = ComicHttpClient.CreateRequest(_client, HttpMethod.Get, uri);
                     if (page.Headers is { Count: > 0 } headers)
                     {
                         var sameOrigin = uri.Scheme == page.Url.Scheme &&
@@ -607,6 +793,7 @@ public sealed class OnlineImageCache : IDisposable
                     {
                         if (!_cooldowns.TryGetValue(cooldownKey, out var current) || current < until)
                             _cooldowns[cooldownKey] = until;
+                        _throttledHosts[page.Url.Authority] = Stopwatch.GetTimestamp();
                     }
                 }
 
@@ -720,5 +907,19 @@ public sealed class OnlineImageCache : IDisposable
         _ => exception.Message
     };
 
-    public void Dispose() => _client.Dispose();
+    public void Dispose()
+    {
+        Task[] pending;
+        lock (_writeGate)
+        {
+            _disposed = true;
+            pending = _pendingWrites.Values.Select(w => w.Task).ToArray();
+        }
+        if (pending.Length > 0)
+        {
+            try { Task.WaitAll(pending, TimeSpan.FromSeconds(2)); }
+            catch (Exception) { }
+        }
+        _client.Dispose();
+    }
 }

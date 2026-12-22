@@ -15,19 +15,30 @@ internal sealed class ReaderGeometry
     public float SecondLeft => Left + FirstWidth + Zoom * _gap;
     public float Height => Zoom * _height;
     public float Width => Zoom * (_first + _gap + _second);
+    public PageEdges Edges { get; }
 
     public ReaderGeometry(float width, float height, float firstAspect, float secondAspect, float gap, bool fitWidth,
-        float margin = 0)
+        float margin = 0, float portraitMargin = 0, PageEdges edges = default)
     {
         _viewportWidth = width;
         _viewportHeight = height;
-        var inset = fitWidth ? 0 : Math.Min(width / 4, height * Math.Clamp(margin, 0, .15f));
+        var portrait = height > width;
+        Edges = portrait && secondAspect == 0 ? edges : default;
+        firstAspect *= 1 - Edges.Left - Edges.Right;
+        var vertical = portrait || fitWidth ? 0 : height * Math.Clamp(margin, 0, .15f);
+        var horizontal = portrait ? MathF.Round(width * Math.Clamp(portraitMargin, 0, .15f)) : vertical;
         _gap = secondAspect == 0 ? 0 : Math.Min(gap, width / 2);
-        var fullWidthHeight = (width - 2 * inset - _gap) / (firstAspect + secondAspect);
-        _height = fitWidth ? fullWidthHeight : Math.Min(height - 2 * inset, fullWidthHeight);
+        var fullWidthHeight = (width - 2 * horizontal - _gap) / (firstAspect + secondAspect);
+        _height = fitWidth ? fullWidthHeight : Math.Min(height - 2 * vertical, fullWidthHeight);
         _first = _height * firstAspect;
         _second = _height * secondAspect;
         Pan(0, 0);
+    }
+
+    public static (int Left, int Right) SafeSides(bool portrait, int left, int right)
+    {
+        var side = Math.Max(left, right);
+        return portrait ? (side, side) : (left, right);
     }
 
     public void ZoomAt(float factor, float x, float y)

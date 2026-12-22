@@ -440,9 +440,37 @@ public sealed partial class MainActivity
     {
         try
         {
+            if (entry.Source != null)
+            {
+                if (OnlineBook.TryGetCachedCover(entry) is { } cached)
+                {
+                    if (!token.IsCancellationRequested) view.SetImageBitmap(cached);
+                    return;
+                }
+                var onlineBitmap = await OnlineBrowser.CoverAsync(entry, token);
+                if (onlineBitmap != null && !token.IsCancellationRequested)
+                {
+                    view.SetImageBitmap(onlineBitmap);
+                    return;
+                }
+                if (entry.ChapterId != null && !token.IsCancellationRequested)
+                {
+                    await Downloads.Ready;
+                    if (Downloads.Source(entry.Source) is not { } source ||
+                        Downloads.Find(source, entry.ComicId!, entry.ChapterId) is not { Complete: true } saved) return;
+                    using var preview = await Task.Run(async () =>
+                    {
+                        var data = await Downloads.Store.ReadAsync(saved.Info, 0, token).ConfigureAwait(false);
+                        return LocalBook.Decode(data, 240, 340);
+                    }, token);
+                    if (!token.IsCancellationRequested) view.SetImageBitmap(preview);
+                }
+                return;
+            }
+
             var path = CoverPath(entry.Id);
             var app = ApplicationContext!;
-            using var bitmap = entry.Source == null ? await Task.Run(async () =>
+            using var bitmap = await Task.Run(async () =>
             {
                 if (!File.Exists(path) && entry.Location != null)
                 {
@@ -459,21 +487,8 @@ public sealed partial class MainActivity
                     finally { ThumbnailLane.Release(); }
                 }
                 return File.Exists(path) ? BitmapFactory.DecodeFile(path) : null;
-            }, token)
-                : await OnlineBrowser.CoverAsync(entry, token);
+            }, token);
             if (bitmap != null && !token.IsCancellationRequested) view.SetImageBitmap(bitmap);
-            else if (entry.Source != null && entry.ChapterId != null && !token.IsCancellationRequested)
-            {
-                await Downloads.Ready;
-                if (Downloads.Source(entry.Source) is not { } source ||
-                    Downloads.Find(source, entry.ComicId!, entry.ChapterId) is not { Complete: true } saved) return;
-                using var preview = await Task.Run(async () =>
-                {
-                    var data = await Downloads.Store.ReadAsync(saved.Info, 0, token).ConfigureAwait(false);
-                    return LocalBook.Decode(data, 240, 340);
-                }, token);
-                if (!token.IsCancellationRequested) view.SetImageBitmap(preview);
-            }
         }
         catch (Exception) { /* The text entry still works if a thumbnail is unavailable. */ }
     }

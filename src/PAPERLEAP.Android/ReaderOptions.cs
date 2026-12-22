@@ -12,15 +12,17 @@ internal sealed partial class ReaderView
     private static readonly Color[] Themes = [Color.Rgb(13, 11, 17), Color.White, Color.Rgb(245, 233, 205)];
     private static readonly string[] Qualities = ["原图", "黑白增强", "漫画高清", "AI 降噪"];
     private TextView _settings = null!;
-    private int _theme, _margin;
-    private bool _volumeKeys, _warned, _vertical;
+    private int _theme, _margin, _portraitMargin;
+    private bool _volumeKeys, _warned, _vertical, _balanceEdges, _settingsBusy;
     private Quality _quality;
 
     private void LoadOptions()
     {
         _theme = Math.Clamp(_prefs.GetInt("theme", 0), 0, Themes.Length - 1);
         _margin = Math.Clamp(_prefs.GetInt("margin", 0), 0, 30);
-        _surface.SetMargin(_margin / 200f);
+        _portraitMargin = Math.Clamp(_prefs.GetInt("portraitMargin", 0), 0, 30);
+        _balanceEdges = _prefs.GetBoolean("balanceEdges", true);
+        ApplyMargins();
         _quality = (Quality)Math.Clamp(_prefs.GetInt("quality", 0), 0, 3);
         _volumeKeys = _prefs.GetBoolean("volume", false);
         _vertical = _prefs.GetBoolean("vertical", false);
@@ -28,21 +30,36 @@ internal sealed partial class ReaderView
         SetBackgroundColor(Themes[_theme]);
     }
 
+    private void ApplyMargins() => _surface.SetMargins(_margin / 200f, _portraitMargin / 200f, _balanceEdges);
+
+    private void SetSettingsBusy(bool busy)
+    {
+        if (_settingsBusy == busy) return;
+        _settingsBusy = busy;
+        _settings.Text = busy ? "处理中" : "设置";
+    }
+
+    private Task? ResetSettingsLabel()
+    {
+        SetSettingsBusy(false);
+        return null;
+    }
+
     private async Task EnhanceAsync(CancellationToken token)
     {
-        _settings.Text = "设置";
+        SetSettingsBusy(false);
         if (_quality == Quality.Original) return;
         try
         {
             await Task.Delay(220, token);
-            _settings.Text = "处理中";
+            SetSettingsBusy(true);
             await _surface.EnhanceAsync(_quality, token);
-            if (!token.IsCancellationRequested) _settings.Text = "设置";
+            if (!token.IsCancellationRequested) SetSettingsBusy(false);
         }
         catch (Exception) when (token.IsCancellationRequested) { }
         catch (Exception)
         {
-            _settings.Text = "设置";
+            SetSettingsBusy(false);
             if (!_warned) Toast.MakeText(Context, "当前设备无法增强此页，已显示原图。", ToastLength.Short)?.Show();
             _warned = true;
         }
@@ -110,17 +127,14 @@ internal sealed partial class ReaderView
         note.Gravity = GravityFlags.Left;
         note.SetPadding(0, Dp(6), 0, 0);
         body.AddView(note, Fill, Wrap);
-        var marginLabel = Section(MarginText());
-        var seek = new SeekBar(Context) { Max = 30, Progress = _margin, ContentDescription = "全屏留白" };
-        seek.ProgressChanged += (_, args) =>
+        MarginSlider("竖屏左右留白", "portraitMargin", _portraitMargin, value => _portraitMargin = value);
+        Toggle("竖屏单页自动去除单侧白边", _balanceEdges, enabled =>
         {
-            if (!args.FromUser) return;
-            _margin = args.Progress;
-            marginLabel.Text = MarginText();
-            _surface.SetMargin(_margin / 200f);
-            _prefs.Edit()!.PutInt("margin", _margin)!.Apply();
-        };
-        body.AddView(seek, Fill, Dp(44));
+            _balanceEdges = enabled;
+            ApplyMargins();
+            _prefs.Edit()!.PutBoolean("balanceEdges", enabled)!.Apply();
+        });
+        MarginSlider("横屏整页留白", "margin", _margin, value => _margin = value);
         Toggle("音量键翻页", _volumeKeys, enabled =>
         {
             _volumeKeys = enabled;
@@ -134,7 +148,22 @@ internal sealed partial class ReaderView
         new AlertDialog.Builder(Context!).SetTitle("阅读设置")!.SetView(scroll)!
             .SetPositiveButton("完成", (_, _) => { })!.Show();
 
-        string MarginText() => $"全屏留白    {_margin * .5f:0.#}%";
+        void MarginSlider(string title, string key, int value, Action<int> changed)
+        {
+            string Caption(int progress) => $"{title}    每侧 {progress * .5f:0.#}%";
+            var label = Section(Caption(value));
+            var seek = new SeekBar(Context) { Max = 30, Progress = value, ContentDescription = title };
+            seek.ProgressChanged += (_, args) =>
+            {
+                if (!args.FromUser) return;
+                changed(args.Progress);
+                label.Text = Caption(args.Progress);
+                ApplyMargins();
+                _prefs.Edit()!.PutInt(key, args.Progress)!.Apply();
+            };
+            body.AddView(seek, Fill, Dp(44));
+        }
+
         TextView Section(string title)
         {
             var label = Label(title, 15, ink);

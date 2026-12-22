@@ -418,4 +418,58 @@ public sealed class AndroidOnlineReaderTests
         Assert.Equal(1, prediction.Disposals);
         Assert.Equal(2, calls);
     }
+
+    [Fact]
+    public async Task TryPeek_SharesReadyNeighborLeasesAndSignalsNeighborReady()
+    {
+        var readyCount = 0;
+        var neighborReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var reader = new OnlineReader<Image>(10, false, (_, _, _, _) => Task.FromResult<byte[]>([1]),
+            Decode, _ => 1, 8, onPageReady: () =>
+            {
+                if (Interlocked.Increment(ref readyCount) >= 2) neighborReady.TrySetResult();
+            });
+
+        using var current = (await reader.NavigateAsync(View(0)).WaitAsync(Timeout)).Single();
+        await neighborReady.Task.WaitAsync(Timeout);
+
+        var nextSpread = SpreadPlanner.Create(1, 10, ReaderMode.SinglePage, true, true);
+        Assert.True(reader.TryPeek(nextSpread, 800, 1200, out var peeked));
+        Assert.Single(peeked);
+        Assert.Equal(1, peeked[0].Value.Index);
+        // Wrong viewport width must not reuse mismatched bitmaps.
+        Assert.False(reader.TryPeek(nextSpread, 1200, 1200, out _));
+
+        // Advancing to the peeked page shares the exact same underlying image instance.
+        var turn = reader.NavigateAsync(View(1));
+        Assert.True(turn.IsCompletedSuccessfully);
+        using var next = (await turn).Single();
+        Assert.Same(peeked[0].Value, next.Value);
+        peeked[0].Dispose();
+        Assert.Equal(0, next.Value.Disposals);
+    }
+
+    [Fact]
+    public async Task ExtendedUnmeteredConfig_OverlapsSixPrefetchesWhileMeteredStaysCapped()
+    {
+        var started = new ConcurrentDictionary<int, OnlineImagePriority>();
+        var sixStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var reader = new OnlineReader<Image>(24, false, async (index, priority, token, _) =>
+        {
+            started[index] = priority;
+            if (priority == OnlineImagePriority.Prefetch &&
+                started.Values.Count(p => p == OnlineImagePriority.Prefetch) == 6)
+                sixStarted.TrySetResult();
+            if (priority == OnlineImagePriority.Prefetch) await Task.Delay(-1, token);
+            return [1];
+        }, Decode, _ => 1, 16, maxBackground: 6, ahead: 10, decodeAhead: 5, recentCapacity: 16);
+
+        using var first = (await reader.NavigateAsync(View(0)).WaitAsync(Timeout)).Single();
+        await sixStarted.Task.WaitAsync(Timeout);
+        Assert.Equal(6, started.Values.Count(p => p == OnlineImagePriority.Prefetch));
+
+        // Metered sources still keep a 2-spread forward window even when configured with deeper limits.
+        var meteredPlan = View(10).Neighbors(24, metered: true, ahead: 10, decodeAhead: 5);
+        Assert.Equal([11, 12, 9], meteredPlan.Select(p => p.Spread.AnchorPage));
+    }
 }
