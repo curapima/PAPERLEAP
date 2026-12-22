@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1 — 2026-12-22
+
+- Keep Android pages at the same size and position when showing or hiding the reading toolbars, including with custom margins, zoom and fit-width scrolling.
+- Prioritize visible online pages, reuse decoded images when turning back, and prepare nearby pages and chapter transitions in reading order.
+- Turn pages on edge-tap release, animate adjacent page turns, and save reading progress without interrupting rapid turns. Double-tap the center to zoom.
+- Check for Android updates and download verified APKs from GitHub Releases in the app.
+
 ## 0.6.0 — 2026-12-22
 
 - Release the Android reader with local and online libraries, offline downloads and reading progress.

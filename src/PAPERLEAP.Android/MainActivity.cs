@@ -26,7 +26,8 @@ public sealed partial class MainActivity : Activity
     private ISharedPreferences _preferences = null!;
     private ReaderView? _reader;
     private OnlineBrowser? _online;
-    private BookEntry? _reading;
+    private BookEntry? _reading, _pendingProgress;
+    private bool _paused;
     private CancellationTokenSource? _opening;
     private CancellationTokenSource? _covers;
     private View? _loading;
@@ -51,6 +52,7 @@ public sealed partial class MainActivity : Activity
             OnBackInvokedDispatcher.RegisterOnBackInvokedCallback(0, _back);
         }
         ShowShelf();
+        if (state == null && Intent?.Action != Intent.ActionView && AutoCheckUpdates) CheckForUpdate();
         if (state == null && Intent?.Action == Intent.ActionView) OpenIntent(Intent);
         else if (state?.GetString("reading") is string id && _shelf.Find(id) is { } saved)
             OpenEntry(saved);
@@ -128,8 +130,22 @@ public sealed partial class MainActivity : Activity
         else MoveTaskToBack(true);
     }
 
+    protected override void OnResume()
+    {
+        base.OnResume();
+        _paused = false;
+    }
+
+    protected override void OnPause()
+    {
+        _paused = true;
+        FlushProgress();
+        base.OnPause();
+    }
+
     protected override void OnSaveInstanceState(Bundle outState)
     {
+        FlushProgress();
         outState.PutString("reading", _reading?.Id);
         outState.PutBoolean("online", _online != null);
         outState.PutBoolean("local", _localTab);
@@ -150,8 +166,10 @@ public sealed partial class MainActivity : Activity
 
     protected override void OnDestroy()
     {
+        FlushProgress();
         CancelOpening();
-        _checking?.Cancel();
+        _updateRequest?.Cancel();
+        _updateDialog?.Dismiss();
         LeaveLibrary();
         _covers?.Cancel();
         _covers?.Dispose();
@@ -197,7 +215,35 @@ public sealed partial class MainActivity : Activity
         else if (entry != null) _online.Open(entry, resume);
     }
 
-    private void SaveShelf() => _preferences.Edit()!.PutString("books", _shelf.Save())!.Apply();
+    private void SaveShelf(string? json = null)
+    {
+        _pendingProgress = null;
+        _preferences.Edit()!.PutString("books", json ?? _shelf.Save())!.Apply();
+    }
+
+    private void FlushProgress()
+    {
+        if (_pendingProgress != null) SaveShelf();
+    }
+
+    private async Task SaveProgressAsync(BookEntry progress)
+    {
+        // A page can finish loading after OnPause, when no further lifecycle callback is guaranteed.
+        if (_paused)
+        {
+            SaveShelf();
+            return;
+        }
+
+        // Each displayed page creates a new immutable entry. A newer page or an immediate
+        // shelf save supersedes this snapshot, even if the reader returns to the same page.
+        _pendingProgress = progress;
+        await Task.Delay(350);
+        if (!ReferenceEquals(_pendingProgress, progress)) return;
+        var books = _shelf.Books.ToArray();
+        var json = await Task.Run(() => System.Text.Json.JsonSerializer.Serialize(books));
+        if (ReferenceEquals(_pendingProgress, progress)) SaveShelf(json);
+    }
 
     private void Favorite(BookEntry entry)
     {
@@ -229,6 +275,12 @@ public sealed partial class MainActivity : Activity
     protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)
     {
         base.OnActivityResult(requestCode, resultCode, data);
+        if (requestCode == AllowUpdateInstall)
+        {
+            if (_updateReady && PackageManager!.CanRequestPackageInstalls()) InstallUpdate();
+            else ShowUpdates();
+            return;
+        }
         if (resultCode != Result.Ok || requestCode is not (PickFile or PickFolder or PickLibrary) || data?.Data is not { } uri) return;
         if (uri.Scheme == "content") _ = OpenLocalAsync(uri.ToString()!, true, library: requestCode == PickLibrary);
         else Error("请通过系统文件选择器授权访问文件。");
@@ -361,8 +413,12 @@ public sealed partial class MainActivity : Activity
             _reading = current with { Page = page };
             _shelf.Remember(_reading);
             _shelfPage = 0;
-            SaveShelf();
-        }, CloseReader, order == null ? null : order with { Open = i => { CloseReader(); order.Open(i); } });
+            _ = SaveProgressAsync(_reading);
+        }, CloseReader, order == null ? null : order with
+        {
+            Open = i => { DetachReader(); order.Open(i); },
+            OpenPrevious = order.OpenPrevious is { } previous ? () => { DetachReader(); previous(); } : null
+        });
         _reading = current;
         _home.Visibility = ViewStates.Gone;
         _root.SetBackgroundColor(Color.Black);
@@ -372,7 +428,15 @@ public sealed partial class MainActivity : Activity
 
     private void CloseReader()
     {
+        _online?.CancelChapterPrefetch();
+        DetachReader();
+    }
+
+    // During a chapter change the browser hands any matching transfer to the new reader.
+    private void DetachReader()
+    {
         if (_reader == null) return;
+        FlushProgress();
         _reader.Close();
         _root.RemoveView(_reader);
         _reader = null;

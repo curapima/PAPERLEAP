@@ -114,8 +114,14 @@ public sealed class OnlineImageCache : IDisposable
     public Task<byte[]> GetAsync(string sourceId, OnlinePage page, CancellationToken cancellationToken) =>
         GetAsync(sourceId, page, OnlineImagePriority.Standard, cancellationToken);
 
-    public async Task<byte[]> GetAsync(
-        string sourceId, OnlinePage page, OnlineImagePriority priority, CancellationToken cancellationToken)
+    public Task<byte[]> GetAsync(
+        string sourceId, OnlinePage page, OnlineImagePriority priority, CancellationToken cancellationToken) =>
+        GetAsync(sourceId, page, priority, cancellationToken, default);
+
+    // A reader may promote a pending prefetch. Only background admission and pacing
+    // observe this signal. Disk reads, the per-image lock and HTTP keep their lifetime.
+    public async Task<byte[]> GetAsync(string sourceId, OnlinePage page, OnlineImagePriority priority,
+        CancellationToken cancellationToken, CancellationToken promotion)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (page.Url.Scheme is not ("https" or "http")) throw new InvalidDataException("图片地址必须是 HTTP 或 HTTPS。");
@@ -129,17 +135,31 @@ public sealed class OnlineImageCache : IDisposable
 
         // Queue speculative work before taking the image lock. A jump to a queued page can
         // start immediately, while a page already being downloaded reuses that transfer.
+        using var waiting = priority == OnlineImagePriority.Prefetch && promotion.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, promotion) : null;
+        var queueToken = waiting?.Token ?? cancellationToken;
         var background = priority != OnlineImagePriority.Visible;
-        if (background) await _backgroundSlots.WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (background)
+        {
+            try
+            {
+                await _backgroundSlots.WaitAsync(queueToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (promotion.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                background = false;
+                priority = OnlineImagePriority.Visible;
+            }
+        }
         try
         {
             if (SynchronizationContext.Current is not null)
             {
-                return await Task.Run(() => LoadAsync(sourceId, page, hex, priority, cancellationToken),
+                return await Task.Run(() => LoadAsync(sourceId, page, hex, priority, cancellationToken, queueToken),
                     cancellationToken).ConfigureAwait(false);
             }
 
-            return await LoadAsync(sourceId, page, hex, priority, cancellationToken).ConfigureAwait(false);
+            return await LoadAsync(sourceId, page, hex, priority, cancellationToken, queueToken).ConfigureAwait(false);
         }
         finally
         {
@@ -148,7 +168,8 @@ public sealed class OnlineImageCache : IDisposable
     }
 
     private async Task<byte[]> LoadAsync(
-        string sourceId, OnlinePage page, string hex, OnlineImagePriority priority, CancellationToken cancellationToken)
+        string sourceId, OnlinePage page, string hex, OnlineImagePriority priority, CancellationToken cancellationToken,
+        CancellationToken queueToken)
     {
         var fileName = hex + ".image";
         var path = Path.Combine(_directory, fileName);
@@ -200,7 +221,13 @@ public sealed class OnlineImageCache : IDisposable
                 if (priority == OnlineImagePriority.Standard)
                     await _standardPacer.WaitAsync(cancellationToken).ConfigureAwait(false);
                 else if (priority == OnlineImagePriority.Prefetch)
-                    await _prefetchPacer.WaitAsync(cancellationToken).ConfigureAwait(false);
+                {
+                    try { await _prefetchPacer.WaitAsync(queueToken).ConfigureAwait(false); }
+                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        // Now visible. Continue with the same image lock and download slot.
+                    }
+                }
                 data = await DownloadAsync(sourceId, page, cancellationToken).ConfigureAwait(false);
             }
             finally

@@ -94,6 +94,10 @@ public sealed partial class MainActivity
         name.LetterSpacing = .09f;
         name.SetPadding(Dp(10), 0, 0, 0);
         header.AddView(name, Weighted(Fill));
+        _updateButton = Button("新版", ShowUpdates, Blush, Rose);
+        _updateButton.TextSize = 13;
+        _updateButton.Visibility = ViewStates.Gone;
+        header.AddView(_updateButton, Dp(52), Dp(36));
         _accounts = Button("账号与图源", () => _online?.ShowAccount(), Mist, Rose);
         _accounts.TextSize = 13;
         header.AddView(_accounts, Dp(98), Dp(38));

@@ -12,16 +12,29 @@ internal readonly record struct RenderRequest(int First, int Second, int Width, 
     }
 }
 
-// A single worker at a time owns the document (including PdfRenderer), plus at most
+// A single worker at a time owns a local document (including PdfRenderer), plus at most
 // one speculative spread. A returned frame transfers ownership to the UI thread.
 internal sealed class ReaderBuffer(IBook book)
 {
     public const int PrefetchBytes = 20 * 1024 * 1024;
+    private readonly OnlineReader<Bitmap>? _online = (book as OnlineBook)?.CreateReader();
+    public bool IsOnline => _online != null;
     private readonly SemaphoreSlim _lane = new(1, 1);
     private RenderRequest _prepared;
     private Bitmap[]? _bitmaps;
 
-    public Task<Bitmap[]?> RenderAsync(RenderRequest request, bool prefetch, CancellationToken token) =>
+    public async Task<PageImage<Bitmap>[]> NavigateAsync(ReadingWindow view, CancellationToken token)
+    {
+        if (_online != null) return await _online.NavigateAsync(view).ConfigureAwait(false);
+        var request = RenderRequest.For(view.Current, view.Width, view.Height);
+        var pages = (await RenderLocalAsync(request, false, token).ConfigureAwait(false))!;
+        return Array.ConvertAll(pages, bitmap => new PageImage<Bitmap>(bitmap));
+    }
+
+    public Task PrefetchLocalAsync(RenderRequest request, CancellationToken token) =>
+        RenderLocalAsync(request, true, token);
+
+    private Task<Bitmap[]?> RenderLocalAsync(RenderRequest request, bool prefetch, CancellationToken token) =>
         Task.Run(async () =>
         {
             await _lane.WaitAsync(token).ConfigureAwait(false);
@@ -72,7 +85,13 @@ internal sealed class ReaderBuffer(IBook book)
             }
         }, token);
 
-    public Task CloseAsync() => Task.Run(async () =>
+    public Task CloseAsync()
+    {
+        _online?.Dispose();
+        return CloseBookAsync();
+    }
+
+    private Task CloseBookAsync() => Task.Run(async () =>
     {
         await _lane.WaitAsync().ConfigureAwait(false);
         try
@@ -87,7 +106,7 @@ internal sealed class ReaderBuffer(IBook book)
         }
     });
 
-    public static void Release(Bitmap[]? pages)
+    public static void Release(IDisposable[]? pages)
     {
         if (pages is null) return;
         foreach (var page in pages) page?.Dispose();

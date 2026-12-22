@@ -14,7 +14,7 @@ internal sealed class ReaderGeometry
     public float SecondWidth => Zoom * _second;
     public float SecondLeft => Left + FirstWidth + Zoom * _gap;
     public float Height => Zoom * _height;
-    private float Width => Zoom * (_first + _gap + _second);
+    public float Width => Zoom * (_first + _gap + _second);
 
     public ReaderGeometry(float width, float height, float firstAspect, float secondAspect, float gap, bool fitWidth,
         float margin = 0)
@@ -38,8 +38,7 @@ internal sealed class ReaderGeometry
         Pan((x - Left) * (1 - ratio), (y - Top) * (1 - ratio));
     }
 
-    // Toggling the controls changes the viewport. Preserve the part of the
-    // picture under the reader's eyes, including on a tall fit-width page.
+    // Preserve the reading position across viewport or margin changes.
     public void RestoreFocus(ReaderGeometry previous)
     {
         if (previous.Zoom == 1 && previous.Height <= previous._viewportHeight) return;

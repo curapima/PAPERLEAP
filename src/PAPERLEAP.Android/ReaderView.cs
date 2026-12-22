@@ -25,7 +25,7 @@ internal sealed partial class ReaderView : FrameLayout
     private readonly int _count;
     private CancellationTokenSource? _request;
     private int _page, _layout;
-    private bool _rtl, _singleCover, _fitWidth, _closed, _seeking;
+    private bool _rtl, _singleCover, _fitWidth, _closed, _seeking, _backward;
 
     private ReaderMode Mode => _layout == 2 || (_layout == 0 && Width > Height)
         ? ReaderMode.DoublePage : ReaderMode.SinglePage;
@@ -38,6 +38,7 @@ internal sealed partial class ReaderView : FrameLayout
         _buffer = new ReaderBuffer(book);
         _onProgress = onProgress;
         _order = order;
+        _backward = order?.StartBackward == true;
         _prefs = activity.GetSharedPreferences("reading", FileCreationMode.Private)!;
         _layout = _prefs.GetInt("layout", 0);
         _rtl = _prefs.GetBoolean("rtl", true);
@@ -48,7 +49,9 @@ internal sealed partial class ReaderView : FrameLayout
         SetBackgroundColor(Color.Rgb(13, 11, 17));
         _surface = new ReaderSurface(activity, ShowControls, Turn);
         LoadOptions();
-        AddView(_surface, PageBounds(true));
+        // Both bars overlay the full reading viewport. Toggling them must never
+        // resize the page or change the focus of a zoomed or scrolled spread.
+        AddView(_surface, Fill, Fill);
 
         _status = Label("", 14, Accent);
         _status.Background = Rounded(Bar, 16);
@@ -116,19 +119,19 @@ internal sealed partial class ReaderView : FrameLayout
         {
             _layout = (_layout + 1) % 3;
             _prefs.Edit()!.PutInt("layout", _layout)!.Apply();
-            Show(_page);
+            RefreshLayout();
         });
         _direction = Button("", () =>
         {
             _rtl = !_rtl;
             _prefs.Edit()!.PutBoolean("rtl", _rtl)!.Apply();
-            Show(_page);
+            RefreshLayout();
         });
         _cover = Button("", () =>
         {
             _singleCover = !_singleCover;
             _prefs.Edit()!.PutBoolean("cover", _singleCover)!.Apply();
-            Show(_page);
+            RefreshLayout();
         });
         _fit = Button("", () =>
         {
@@ -188,24 +191,23 @@ internal sealed partial class ReaderView : FrameLayout
         SetControls(_top.Visibility != ViewStates.Visible);
     }
 
-    private LayoutParams PageBounds(bool controls) => new(Fill, Fill)
-    {
-        TopMargin = controls ? Dp(56) : 0,
-        BottomMargin = controls ? Dp(104) : 0
-    };
-
     private void SetControls(bool visible)
     {
-        _top.Visibility = _bottom.Visibility = visible ? ViewStates.Visible : ViewStates.Gone;
-        _surface.LayoutParameters = PageBounds(visible);
-        _surface.SetMargin(visible ? 0 : _margin / 200f);
+        _top.Visibility = _bottom.Visibility = visible ? ViewStates.Visible : ViewStates.Invisible;
     }
 
     protected override void OnSizeChanged(int w, int h, int oldw, int oldh)
     {
         base.OnSizeChanged(w, h, oldw, oldh);
         // Let both bars finish layout before changing the counter and slider direction.
-        if (w > 0 && h > 0) Post(() => Show(_page));
+        if (w > 0 && h > 0) Post(RefreshLayout);
+    }
+
+    private void RefreshLayout()
+    {
+        if (_closed) return;
+        UpdateOptions();
+        Show(_page);
     }
 
     private PageSpread Spread(int page) => SpreadPlanner.Create(page, _count, Mode, _rtl, _singleCover);
@@ -217,15 +219,17 @@ internal sealed partial class ReaderView : FrameLayout
         _counter.Text = spread.VisualPages.Count == 2 ? $"{start}–{start + 1} / {_count}" : $"{start} / {_count}";
     }
 
-    private void Turn(bool towardRight)
+    private void Turn(bool towardRight, bool vertical = false)
     {
         if (_closed || _count == 0) return;
         var forward = towardRight != _rtl;
         var page = forward
             ? SpreadPlanner.NextAnchor(_page, _count, Mode, _singleCover)
             : SpreadPlanner.PreviousAnchor(_page, Mode, _singleCover);
-        if (page != Spread(_page).AnchorPage) Show(page);
+        var anchor = Spread(_page).AnchorPage;
+        if (page != anchor) Show(page, new PageTurn(anchor, vertical));
         else if (forward && _order is { CanContinue: true }) _order.Open(_order.Position + 1);
+        else if (!forward && _order?.OpenPrevious is { } previous) previous();
         else if (forward && _order is { HasNext: true })
             Toast.MakeText(Context, "下一章尚未下载，可从目录选择已下载章节。", ToastLength.Short)?.Show();
         else Toast.MakeText(Context, forward ? "已到最后一页" : "已到第一页", ToastLength.Short)?.Show();
@@ -245,10 +249,9 @@ internal sealed partial class ReaderView : FrameLayout
         dialog.SetNeutralButton("关闭", (_, _) => { })!.Show();
     }
 
-    private void Show(int page)
+    private void Show(int page, PageTurn? turn = null)
     {
         if (_closed) return;
-        UpdateOptions();
         if (_count == 0)
         {
             _status.Text = "没有可阅读的页面";
@@ -257,23 +260,26 @@ internal sealed partial class ReaderView : FrameLayout
         }
 
         // Keep the precise page while rotating, even if the spread starts one page earlier.
+        if (page != _page) _backward = page < _page;
         _page = page;
         _seek.Progress = page;
         UpdateCounter(page);
         _request?.Cancel();
         _request = new CancellationTokenSource();
-        _ = DisplayAsync(page, _request);
+        _ = DisplayAsync(page, _request, turn);
     }
 
-    private async Task DisplayAsync(int page, CancellationTokenSource request)
+    private async Task DisplayAsync(int page, CancellationTokenSource request, PageTurn? turn)
     {
         var token = request.Token;
         _status.Visibility = ViewStates.Gone;
         try
         {
             var spread = Spread(page);
-            var load = _buffer.RenderAsync(RenderRequest.For(spread, Width, Height), false, token);
-            if (await Task.WhenAny(load, Task.Delay(200, token)) != load && !token.IsCancellationRequested)
+            var view = new ReadingWindow(spread, Mode, _rtl, _singleCover, _backward, Width, Height);
+            var load = _buffer.NavigateAsync(view, token);
+            if (!load.IsCompleted && await Task.WhenAny(load, Task.Delay(200, token)) != load &&
+                !token.IsCancellationRequested)
             {
                 _status.Text = "加载中…";
                 _status.Enabled = false;
@@ -286,20 +292,22 @@ internal sealed partial class ReaderView : FrameLayout
                 return;
             }
             _status.Visibility = ViewStates.Gone;
-            _surface.SetPages(pages!, _fitWidth);
+            _surface.SetPages(pages, _fitWidth, spread.AnchorPage, turn);
             _onProgress(page);
+            _order?.Prefetch?.Invoke(spread.AnchorPage, view.Backward);
 
             var enhance = EnhanceAsync(token);
             var next = SpreadPlanner.NextAnchor(page, _count, Mode, _singleCover);
-            if (next != spread.AnchorPage && pages!.Sum(p => (long)p.ByteCount) <= ReaderBuffer.PrefetchBytes)
+            if (!_buffer.IsOnline && next != spread.AnchorPage &&
+                pages.Sum(p => (long)p.Value.ByteCount) <= ReaderBuffer.PrefetchBytes)
             {
-                // Let rapid swipes settle before starting another PDF render or network request.
+                // Let rapid swipes settle before starting another local render.
                 try
                 {
                     await Task.Delay(180, token);
                     token.ThrowIfCancellationRequested();
                     var preload = RenderRequest.For(Spread(next), Width, Height);
-                    await _buffer.RenderAsync(preload, true, token);
+                    await _buffer.PrefetchLocalAsync(preload, token);
                 }
                 catch (Exception) { /* A failed prediction should never obscure a visible page. */ }
             }

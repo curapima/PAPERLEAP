@@ -20,6 +20,7 @@ internal sealed partial class ReaderView
     {
         _theme = Math.Clamp(_prefs.GetInt("theme", 0), 0, Themes.Length - 1);
         _margin = Math.Clamp(_prefs.GetInt("margin", 0), 0, 30);
+        _surface.SetMargin(_margin / 200f);
         _quality = (Quality)Math.Clamp(_prefs.GetInt("quality", 0), 0, 3);
         _volumeKeys = _prefs.GetBoolean("volume", false);
         _vertical = _prefs.GetBoolean("vertical", false);
@@ -130,13 +131,8 @@ internal sealed partial class ReaderView
             _surface.VerticalTurns = _vertical = enabled;
             _prefs.Edit()!.PutBoolean("vertical", enabled)!.Apply();
         });
-        var dialog = new AlertDialog.Builder(Context!).SetTitle("阅读设置")!.SetView(scroll)!
-            .SetPositiveButton("完成", (_, _) => { })!.Create()!;
-        dialog.DismissEvent += (_, _) =>
-        {
-            if (!_closed) _surface.SetMargin(_top.Visibility == ViewStates.Visible ? 0 : _margin / 200f);
-        };
-        dialog.Show();
+        new AlertDialog.Builder(Context!).SetTitle("阅读设置")!.SetView(scroll)!
+            .SetPositiveButton("完成", (_, _) => { })!.Show();
 
         string MarginText() => $"全屏留白    {_margin * .5f:0.#}%";
         TextView Section(string title)

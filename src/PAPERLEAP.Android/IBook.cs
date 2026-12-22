@@ -2,7 +2,7 @@ using Android.Graphics;
 
 namespace Paperleap.Mobile;
 
-// Render calls are serialized off the UI thread. The caller owns the returned bitmap.
+// Local render calls are serialized off the UI thread. The caller owns the returned bitmap.
 internal interface IBook : IDisposable
 {
     int Count { get; }

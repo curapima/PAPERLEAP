@@ -5,7 +5,7 @@ namespace PAPERLEAP.Tests;
 public sealed class AndroidReaderGeometryTests
 {
     [Fact]
-    public void ToolbarResize_KeepsZoomedPositionAndFitWidthScroll()
+    public void ViewportResize_KeepsZoomedPositionAndFitWidthScroll()
     {
         var area = new ReaderGeometry(800, 1000, .25f, 0, 2, true);
         area.Pan(0, -1200);

@@ -42,7 +42,7 @@ PAPERLEAP 的 Windows 版使用 Go 与 MyGo Native UI，Android 版使用 .NET �
 
 ## 下载与开始
 
-**Android 8.0 及以上（64 位）** 在手机或平板上下载 [PAPERLEAP.apk](https://github.com/curapima/PAPERLEAP/releases/latest/download/PAPERLEAP.apk) 后点开安装。使用「本地书库」添加漫画总目录，或从在线章节页长按下载。构建、手势、图源与离线续传见[安卓版使用说明](docs/android.md)。
+**Android 8.0 及以上（64 位）** 在手机或平板上下载 [PAPERLEAP.apk](https://github.com/curapima/PAPERLEAP/releases/latest/download/PAPERLEAP.apk) 后点开安装。以后可点首页「新版」或「… → 检查安卓更新」，在应用内下载并确认安装。使用「本地书库」添加漫画总目录，或从在线章节页长按下载。构建、手势、图源与离线续传见[安卓版使用说明](docs/android.md)。
 
 <p align="center">
   <img src="docs/images/android-home.png" width="27%" alt="Android 手机首页" />

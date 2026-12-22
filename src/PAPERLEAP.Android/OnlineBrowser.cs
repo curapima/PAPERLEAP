@@ -20,6 +20,7 @@ internal sealed partial class OnlineBrowser : LinearLayout
     private static readonly Color Rose = Color.ParseColor("#AD365B");
     private static readonly Color Blush = Color.ParseColor("#FFE3E9");
     private static readonly Color Mist = Color.ParseColor("#F4EBED");
+    private static readonly ChapterResumeCache ResumeCache = new(TimeProvider.System);
     private readonly Activity _activity;
     private readonly Action<BookEntry, IBook, ReadingOrder?> _read;
     private readonly Action<BookEntry> _favorite;
@@ -37,6 +38,7 @@ internal sealed partial class OnlineBrowser : LinearLayout
     private IComicSource _source;
     private CancellationTokenSource _request = new();
     private CancellationTokenSource _coverRequest = new();
+    private ChapterPrefetch? _adjacent, _entrance;
     private LinearLayout? _detail;
     private BookEntry? _detailBook;
     private Action? _refreshProgress;
@@ -144,6 +146,8 @@ internal sealed partial class OnlineBrowser : LinearLayout
         if (!_searched) Search();
         else
         {
+            ResetCoverRequest();
+            _covers.NotifyDataSetChanged();
             _more.Visibility = _hasMore ? ViewStates.Visible : ViewStates.Gone;
             ShowCount();
         }
@@ -156,6 +160,7 @@ internal sealed partial class OnlineBrowser : LinearLayout
         _closed = true;
         _accountDialog?.Dismiss();
         _refreshProgress = null;
+        CancelChapterPrefetch();
         _request.Cancel();
         _request.Dispose();
         _coverRequest.Cancel();
@@ -163,8 +168,18 @@ internal sealed partial class OnlineBrowser : LinearLayout
         _grid.Adapter = null;
     }
 
-    private CancellationToken NextRequest()
+    public void CancelChapterPrefetch()
     {
+        _entrance?.Cancel();
+        _adjacent?.Cancel();
+        _entrance = _adjacent = null;
+    }
+
+    private CancellationToken NextRequest(ChapterPrefetch? entering = null)
+    {
+        if (entering != null) _adjacent = null;
+        CancelChapterPrefetch();
+        _entrance = entering;
         _request.Cancel();
         _request.Dispose();
         _request = new CancellationTokenSource();
@@ -195,6 +210,13 @@ internal sealed partial class OnlineBrowser : LinearLayout
         _ = SearchAsync(false);
     }
 
+    private void ResetCoverRequest()
+    {
+        _coverRequest.Cancel();
+        _coverRequest.Dispose();
+        _coverRequest = new CancellationTokenSource();
+    }
+
     private async Task SearchAsync(bool append)
     {
         if (_closed) return;
@@ -203,9 +225,7 @@ internal sealed partial class OnlineBrowser : LinearLayout
         var query = _keyword;
         if (!append)
         {
-            _coverRequest.Cancel();
-            _coverRequest.Dispose();
-            _coverRequest = new CancellationTokenSource();
+            ResetCoverRequest();
             _books.Clear();
             _seen.Clear();
             _offset = 0;
@@ -258,6 +278,8 @@ internal sealed partial class OnlineBrowser : LinearLayout
         _refreshProgress = null;
         if (_detail is not null) RemoveView(_detail);
         _catalog.Visibility = ViewStates.Gone;
+        // Hidden search results share the reader's four background download slots.
+        _coverRequest.Cancel();
         var detail = _detail = new LinearLayout(_activity) { Orientation = Orientation.Vertical };
         AddView(detail, Fill, Fill);
         var header = Row();
@@ -300,8 +322,9 @@ internal sealed partial class OnlineBrowser : LinearLayout
         {
             await Downloads.Ready;
             token.ThrowIfCancellationRequested();
-            var chapters = await Task.Run(async () => new OnlineChapters(
-                await source.GetChaptersAsync(entry.ComicId!, token), entry.ChapterId), token);
+            var directory = await ResumeCache.ChaptersAsync(source, entry.ComicId!,
+                resume ? entry.ChapterId : null, token);
+            var chapters = await Task.Run(() => new OnlineChapters(directory, entry.ChapterId), token);
             token.ThrowIfCancellationRequested();
             var prefs = _activity.GetPreferences(FileCreationMode.Private)!;
             chapters.Descending = prefs.GetBoolean("descending", false);
@@ -383,7 +406,7 @@ internal sealed partial class OnlineBrowser : LinearLayout
                 adapter.NotifyDataSetChanged();
             };
             DisplayGroup();
-            if (resume && chapters.Last is not null) Read(chapters.Last);
+            if (resume && chapters.Last is not null) Read(chapters.Last, continuing: true);
             else if (resume && entry.ChapterId is not null)
                 ShowNotice(status, "上次阅读的章节已不在目录中，请重新选择。");
 
@@ -414,12 +437,18 @@ internal sealed partial class OnlineBrowser : LinearLayout
                 start.Text = chapters.Start == chapters.Last ? "继续阅读" : "开始阅读";
             }
 
-            void Read(OnlineChapter chapter)
+            void Read(OnlineChapter chapter, bool fromEnd = false, bool continuing = false)
             {
                 if (_closed || _detail != detail) return;
                 var group = chapters.Group;
-                _ = ReadAsync(source, entry, chapter, status, new ReadingOrder("章",
-                    group.Select(c => c.Title).ToArray(), Array.IndexOf(group, chapter), i => Read(group[i])));
+                var position = Array.IndexOf(group, chapter);
+                if (position < 0) return;
+                _ = ReadAsync(source, entry, group, status, new ReadingOrder("章",
+                    group.Select(c => c.Title).ToArray(), position, i => Read(group[i]))
+                {
+                    OpenPrevious = position > 0 ? () => Read(group[position - 1], true) : null,
+                    StartBackward = fromEnd
+                }, continuing);
             }
         }
         catch (Exception error) when (!token.IsCancellationRequested)
@@ -431,31 +460,61 @@ internal sealed partial class OnlineBrowser : LinearLayout
         catch (Exception) when (token.IsCancellationRequested) { }
     }
 
-    private async Task ReadAsync(IComicSource source, BookEntry entry, OnlineChapter chapter,
-        TextView status, ReadingOrder order)
+    private async Task ReadAsync(IComicSource source, BookEntry entry, OnlineChapter[] group,
+        TextView status, ReadingOrder order, bool resume)
     {
-        var token = NextRequest();
-        ShowNotice(status, $"正在载入 {chapter.Title}…");
+        var chapter = group[order.Position];
+        var comic = entry.ComicId!;
+        var token = CancellationToken.None;
         try
         {
             var scope = AccountSettings.CacheScope(source);
-            var cached = Downloads.Find(source, entry.ComicId!, chapter.Id);
-            IBook book = cached is { Complete: true }
-                ? new OfflineBook(cached.Info)
-                : new OnlineBook(scope, await Task.Run(() => source.GetPagesAsync(entry.ComicId!, chapter.Id, token), token));
+            var cached = Downloads.Find(source, comic, chapter.Id);
+            var entering = cached is not { Complete: true } &&
+                _adjacent is { Pages.IsCanceled: false, Pages.IsFaulted: false } pending &&
+                pending.Matches(scope, comic, chapter) ? pending : null;
+            token = NextRequest(entering);
+            ShowNotice(status, $"正在载入 {chapter.Title}…");
+            IBook book;
+            if (cached is { Complete: true }) book = new OfflineBook(cached.Info);
+            else
+            {
+                var metered = source is IAccountComicSource;
+                var pages = await ResumeCache.PagesAsync(source, scope, comic, chapter.Id, resume, entering, token);
+                token.ThrowIfCancellationRequested();
+                book = new OnlineBook(scope, pages, metered);
+                var position = order.Position;
+                order = order with
+                {
+                    Prefetch = (page, backward) =>
+                    {
+                        if (_closed || token.IsCancellationRequested) return;
+                        var target = ChapterPrefetch.Target(group, position, page, pages.Count, backward, metered);
+                        if (target != null && _adjacent?.Matches(scope, comic, target) == true) return;
+                        _adjacent?.Cancel();
+                        _adjacent = null;
+                        if (target == null || AccountSettings.CacheScope(source) != scope ||
+                            Downloads.Find(source, comic, target.Id) is { Complete: true }) return;
+                        _adjacent = new ChapterPrefetch(scope, comic, target, backward, metered,
+                            source.GetPagesAsync, OnlineBook.PrefetchAsync);
+                    }
+                };
+            }
             token.ThrowIfCancellationRequested();
             if (book.Count == 0) throw new InvalidDataException("这章暂时没有可读的页面。");
             var saved = _lookup(entry.Id) ?? entry;
             var current = entry with
             {
                 ChapterId = chapter.Id, ChapterTitle = chapter.Title, Count = book.Count,
-                Page = saved.ChapterId == chapter.Id ? saved.ResumeIndex(book.Count) : 0
+                Page = order.StartBackward ? book.Count - 1 :
+                    saved.ChapterId == chapter.Id ? saved.ResumeIndex(book.Count) : 0
             };
             status.Visibility = ViewStates.Gone;
             _read(current, book, order);
         }
         catch (Exception error) when (!token.IsCancellationRequested)
         {
+            CancelChapterPrefetch();
             ShowNotice(status, ErrorText(error));
         }
         catch (Exception) when (token.IsCancellationRequested) { }

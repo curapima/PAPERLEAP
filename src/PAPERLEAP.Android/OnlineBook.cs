@@ -9,7 +9,7 @@ using Path = System.IO.Path;
 namespace Paperleap.Mobile;
 
 // Cache and HTTP connections belong to the process. No Activity is held when a chapter closes.
-internal sealed class OnlineBook(string sourceId, IReadOnlyList<OnlinePage> pages) : IBook
+internal sealed class OnlineBook(string sourceId, IReadOnlyList<OnlinePage> pages, bool hasImageQuota) : IBook
 {
     internal static volatile IComicSource[] Sources =
     [
@@ -23,6 +23,17 @@ internal sealed class OnlineBook(string sourceId, IReadOnlyList<OnlinePage> page
         budgetBytes: 192L * 1024 * 1024));
 
     public int Count => pages.Count;
+
+    // Bound speculative native bitmaps separately from the shared encoded image cache.
+    internal OnlineReader<Bitmap> CreateReader() =>
+        new(Count, hasImageQuota, FetchAsync, DecodeAsync, bitmap => bitmap.ByteCount, 48L * 1024 * 1024);
+
+    internal static Task PrefetchAsync(string scope, OnlinePage page, CancellationToken token) =>
+        Images.Value.GetAsync(scope, page, OnlineImagePriority.Prefetch, token);
+
+    private Task<byte[]> FetchAsync(int index, OnlineImagePriority priority, CancellationToken token,
+        CancellationToken promotion = default) =>
+        Images.Value.GetAsync(sourceId, pages[index], priority, token, promotion);
 
     internal static async Task<byte[]> DownloadAsync(string scope, OnlinePage page, CancellationToken token)
     {
@@ -41,17 +52,31 @@ internal sealed class OnlineBook(string sourceId, IReadOnlyList<OnlinePage> page
 
     public async Task<Bitmap> RenderAsync(int index, int width, int height, CancellationToken token)
     {
-        var page = pages[index];
-        var data = await Images.Value.GetAsync(sourceId, page, OnlineImagePriority.Visible, token)
-            .ConfigureAwait(false);
+        var data = await FetchAsync(index, OnlineImagePriority.Visible, token).ConfigureAwait(false);
+        return await DecodeAsync(index, data, width, height, token).ConfigureAwait(false);
+    }
+
+    private async Task<Bitmap> DecodeAsync(int index, byte[] data, int width, int height, CancellationToken token)
+    {
         token.ThrowIfCancellationRequested();
         try
         {
-            return LocalBook.Decode(data, width, height);
+            var bitmap = LocalBook.Decode(data, width, height);
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                bitmap.PrepareToDraw();
+                return bitmap;
+            }
+            catch
+            {
+                bitmap.Dispose();
+                throw;
+            }
         }
         catch (InvalidDataException)
         {
-            await Images.Value.InvalidateAsync(sourceId, page, token).ConfigureAwait(false);
+            await Images.Value.InvalidateAsync(sourceId, pages[index], token).ConfigureAwait(false);
             throw;
         }
     }

@@ -60,6 +60,9 @@ internal sealed record LibraryIndex(DirectoryItem[] Entries, int ImageCount)
 internal sealed record ReadingOrder(string Unit, string[] Titles, int Position, Action<int> Open,
     int[]? SourcePositions = null)
 {
+    public Action<int, bool>? Prefetch { get; init; }
+    public Action? OpenPrevious { get; init; }
+    public bool StartBackward { get; init; }
     public bool HasNext => Position + 1 < Titles.Length;
     public bool CanContinue => HasNext && (SourcePositions == null ||
         SourcePositions[Position + 1] == SourcePositions[Position] + 1);

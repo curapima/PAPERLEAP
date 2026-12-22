@@ -9,7 +9,9 @@
   <ItemGroup>
     <!-- Exercise the Android app's platform-independent logic without the Android workload. -->
     <Compile Include="../../src/PAPERLEAP.Android/AccountSettings.cs" Link="Android/AccountSettings.cs" />
+    <Compile Include="../../src/PAPERLEAP.Android/PageSlide.cs" Link="Android/PageSlide.cs" />
     <Compile Include="../../src/PAPERLEAP.Android/LibraryIndex.cs" Link="Android/LibraryIndex.cs" />
+    <Compile Include="../../src/PAPERLEAP.Android/OnlineReader.cs" Link="Android/OnlineReader.cs" />
     <Compile Include="../../src/PAPERLEAP.Android/AndroidRelease.cs" Link="Android/AndroidRelease.cs" />
     <Compile Include="../../src/PAPERLEAP.Android/RemoteSource.cs" Link="Android/RemoteSource.cs" />
     <Compile Include="../../src/PAPERLEAP.Android/OfflineLibrary.cs" Link="Android/OfflineLibrary.cs" />
