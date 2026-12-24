@@ -305,7 +305,7 @@ func TestRecentSkipsMissingBooksAndPreservesOrder(t *testing.T) {
 	}
 }
 
-func TestCoverVinylFadesGroovesOnPaperAndCapsResolution(t *testing.T) {
+func TestCoverVinylFadesGroovesOnAcrylicAndCapsResolution(t *testing.T) {
 	size := printDimensions(ui.Size{Width: 3840, Height: 2160}, 2)
 	if size.w*size.h > 3840*2160 || size.scale != 1 {
 		t.Fatal(size)
@@ -317,32 +317,68 @@ func TestCoverVinylFadesGroovesOnPaperAndCapsResolution(t *testing.T) {
 	src := image.NewRGBA(image.Rect(0, 0, 10, 20))
 	draw.Draw(src, src.Bounds(), image.NewUniform(color.RGBA{R: 150, A: 255}), image.Point{}, draw.Src)
 	out := vinyl(t.Context(), src, size)
-	paper := color.RGBA{R: 248, G: 248, B: 248, A: 255}
 	minimum := func(x int) byte {
-		value := byte(255)
-		gaps := 0
+		dark, light := byte(255), byte(0)
 		for y := 40; y <= 55; y++ {
 			p := out.RGBAAt(x, y)
-			if p == paper {
-				gaps++
-			}
 			if p.A != 255 || p.B != p.G || p.R < p.B {
 				t.Fatal(p)
 			}
-			value = min(value, p.B)
+			dark, light = min(dark, p.B), max(light, p.B)
 		}
-		if gaps == 0 {
-			t.Fatal("lost spacing between grooves")
+		if light < 180 || light >= 245 || int(light)-int(dark) < 60 {
+			t.Fatalf("expected distinct grooves and lightly tinted gaps, got %d..%d", dark, light)
 		}
-		return value
+		return dark
 	}
 	if minimum(10) <= minimum(285) {
-		t.Fatal("missing left-to-right paper gradient")
+		t.Fatal("missing left-to-right acrylic gradient")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if vinyl(ctx, src, size) != nil {
 		t.Fatal("cancelled print completed")
+	}
+}
+
+func TestAcrylicDiffusesColourWithoutBlurringGrooves(t *testing.T) {
+	src := image.NewRGBA(image.Rect(7, 10, 247, 250))
+	draw.Draw(src, image.Rect(7, 10, 127, 250), image.NewUniform(color.RGBA{R: 220, A: 255}), image.Point{}, draw.Src)
+	for _, scale := range []int{1, 2} {
+		out := vinyl(t.Context(), src, vinylSize{240 * scale, 240 * scale, float64(scale)})
+		// On the transparent side only the nearby edge picks up a red tint.
+		near, far := out.RGBAAt(121*scale, 100*scale), out.RGBAAt(145*scale, 100*scale)
+		if int(near.R)-int(near.G) < 8 || far.R != far.G || far.G != far.B || far.R < 245 {
+			t.Fatalf("unexpected diffusion at %dx: near %v far %v", scale, near, far)
+		}
+		// A radial scan through 132 DIP crosses exactly 30 grooves at 4.4 DIP.
+		count, inside := 0, false
+		for y := 73 * scale; y < 205*scale; y++ {
+			stroke := out.RGBAAt(90*scale, y).G < 150
+			if stroke && !inside {
+				count++
+			}
+			inside = stroke
+		}
+		if count != 30 {
+			t.Fatalf("got %d grooves at %dx", count, scale)
+		}
+	}
+}
+
+func TestAcrylicKeepsBlackCoversNeutralAndLight(t *testing.T) {
+	src := image.NewRGBA(image.Rect(0, 0, 47, 49))
+	draw.Draw(src, src.Bounds(), image.Black, image.Point{}, draw.Src)
+	size := vinylSize{181, 135, 1}
+	out := vinyl(t.Context(), src, size)
+	again := vinyl(t.Context(), src, size)
+	for y := range size.h {
+		for x := range size.w {
+			c := out.RGBAAt(x, y)
+			if c.R != c.G || c.G != c.B || c.R < 150 || c.A != 255 || c != again.RGBAAt(x, y) {
+				t.Fatalf("unstable, tinted or dark acrylic at (%d, %d): %v", x, y, c)
+			}
+		}
 	}
 }
 

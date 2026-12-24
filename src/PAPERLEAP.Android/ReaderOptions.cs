@@ -9,7 +9,6 @@ namespace Paperleap.Mobile;
 
 internal sealed partial class ReaderView
 {
-    private static readonly Color[] Themes = [Color.Rgb(13, 11, 17), Color.White, Color.Rgb(245, 233, 205)];
     private static readonly string[] Qualities = ["原图", "黑白增强", "漫画高清", "AI 降噪"];
     private TextView _settings = null!;
     private int _theme, _margin, _portraitMargin;
@@ -18,7 +17,7 @@ internal sealed partial class ReaderView
 
     private void LoadOptions()
     {
-        _theme = Math.Clamp(_prefs.GetInt("theme", 0), 0, Themes.Length - 1);
+        _theme = Math.Clamp(_prefs.GetInt("theme", 0), 0, PaperTheme.ReaderPalettes.Length - 1);
         _margin = Math.Clamp(_prefs.GetInt("margin", 0), 0, 30);
         _portraitMargin = Math.Clamp(_prefs.GetInt("portraitMargin", 0), 0, 30);
         _balanceEdges = _prefs.GetBoolean("balanceEdges", true);
@@ -27,7 +26,7 @@ internal sealed partial class ReaderView
         _volumeKeys = _prefs.GetBoolean("volume", false);
         _vertical = _prefs.GetBoolean("vertical", false);
         _surface.VerticalTurns = _vertical;
-        SetBackgroundColor(Themes[_theme]);
+        ApplyReaderTheme();
     }
 
     private void ApplyMargins() => _surface.SetMargins(_margin / 200f, _portraitMargin / 200f, _balanceEdges);
@@ -77,15 +76,22 @@ internal sealed partial class ReaderView
     {
         var input = new EditText(Context)
         {
-            InputType = InputTypes.ClassNumber, Hint = $"1 – {_count}", Text = (_page + 1).ToString(),
-            ImeOptions = ImeAction.Go
+            InputType = InputTypes.ClassNumber,
+            Hint = $"1 – {_count}",
+            Text = (_page + 1).ToString(),
+            ImeOptions = ImeAction.Go,
+            TextSize = 15,
+            Background = PaperTheme.InputBackground(Context!, 8f)
         };
+        input.SetTextColor(PaperTheme.PrimaryText);
+        input.SetHintTextColor(PaperTheme.MutedText);
+        input.SetPadding(Dp(12), Dp(10), Dp(12), Dp(10));
         input.SetSingleLine();
         input.SelectAll();
         var wrap = new FrameLayout(Context!);
-        wrap.SetPadding(Dp(20), Dp(10), Dp(20), 0);
-        wrap.AddView(input);
-        var dialog = new AlertDialog.Builder(Context!).SetTitle("跳转到第几页？")!.SetView(wrap)!
+        wrap.SetPadding(Dp(20), Dp(12), Dp(20), Dp(4));
+        wrap.AddView(input, Fill, Dp(44));
+        var dialog = new AlertDialog.Builder(Context!).SetTitle("跳转到指定页")!.SetView(wrap)!
             .SetPositiveButton("跳转", (_, _) => { })!.SetNegativeButton("取消", (_, _) => { })!.Create()!;
         dialog.Window?.SetSoftInputMode(SoftInput.StateAlwaysVisible);
         dialog.Show();
@@ -107,26 +113,38 @@ internal sealed partial class ReaderView
 
     private void Settings()
     {
-        var scroll = new ScrollView(Context);
+        var scroll = new ScrollView(Context) { VerticalScrollBarEnabled = false };
         var body = new LinearLayout(Context) { Orientation = Orientation.Vertical };
-        body.SetPadding(Dp(18), Dp(4), Dp(18), Dp(8));
+        body.SetPadding(Dp(20), Dp(16), Dp(20), Dp(14));
         scroll.AddView(body);
-        var ink = Color.Rgb(54, 40, 65);
-        var rose = Color.Rgb(170, 45, 85);
-        var faint = Color.Rgb(246, 236, 240);
+
+        var header = new LinearLayout(Context);
+        header.SetGravity(GravityFlags.CenterVertical);
+        var heading = PaperTheme.Label(Context!, "阅读设置", 17, PaperTheme.PrimaryText, bold: true);
+        header.AddView(heading, new RowParams(0, Wrap, 1));
+        AlertDialog? dialog = null;
+        var done = PaperTheme.PrimaryButton(Context!, "完成", () => dialog?.Dismiss(), sizeSp: 12.5f);
+        done.SetPadding(Dp(14), 0, Dp(14), 0);
+        header.AddView(done, Wrap, Dp(34));
+        body.AddView(header, new RowParams(Fill, Wrap) { BottomMargin = Dp(14) });
+
+        // Desktop Segmented Control for Reader Background (暗夜 / 纸白 / 暖纸).
         Section("阅读背景");
-        Choices(["暗夜", "纸白", "暖纸"], _theme, i =>
+        Segmented(["暗夜", "纸白", "暖纸"], _theme, i =>
         {
             _theme = i;
-            SetBackgroundColor(Themes[i]);
+            ApplyReaderTheme();
             _prefs.Edit()!.PutInt("theme", i)!.Apply();
         });
-        Section("画质");
-        Choices(Qualities, (int)_quality, i => SetQuality((Quality)i), 2);
-        var note = Label("高清与 AI 降噪在本机计算，较耗电。黑白增强和降噪会跳过彩页。", 12, Color.Rgb(114, 98, 119));
-        note.Gravity = GravityFlags.Left;
+
+        Section("画质", topMargin: 16);
+        OptionChips(Qualities, (int)_quality, i => SetQuality((Quality)i), 2);
+        var note = PaperTheme.Label(Context!, "高清与 AI 降噪在本机计算，较耗电。黑白增强和降噪会跳过彩页。", 11.5f, PaperTheme.SecondaryText);
         note.SetPadding(0, Dp(6), 0, 0);
         body.AddView(note, Fill, Wrap);
+
+        body.AddView(PaperTheme.Hairline(Context!), new RowParams(Fill, Math.Max(1, Dp(1))) { TopMargin = Dp(14), BottomMargin = Dp(6) });
+
         MarginSlider("竖屏左右留白", "portraitMargin", _portraitMargin, value => _portraitMargin = value);
         Toggle("竖屏单页自动去除单侧白边", _balanceEdges, enabled =>
         {
@@ -135,6 +153,9 @@ internal sealed partial class ReaderView
             _prefs.Edit()!.PutBoolean("balanceEdges", enabled)!.Apply();
         });
         MarginSlider("横屏整页留白", "margin", _margin, value => _margin = value);
+
+        body.AddView(PaperTheme.Hairline(Context!), new RowParams(Fill, Math.Max(1, Dp(1))) { TopMargin = Dp(10), BottomMargin = Dp(6) });
+
         Toggle("音量键翻页", _volumeKeys, enabled =>
         {
             _volumeKeys = enabled;
@@ -145,43 +166,84 @@ internal sealed partial class ReaderView
             _surface.VerticalTurns = _vertical = enabled;
             _prefs.Edit()!.PutBoolean("vertical", enabled)!.Apply();
         });
-        new AlertDialog.Builder(Context!).SetTitle("阅读设置")!.SetView(scroll)!
-            .SetPositiveButton("完成", (_, _) => { })!.Show();
+
+        dialog = new AlertDialog.Builder(Context!).SetView(scroll)!.Create()!;
+        dialog.Show();
 
         void MarginSlider(string title, string key, int value, Action<int> changed)
         {
-            string Caption(int progress) => $"{title}    每侧 {progress * .5f:0.#}%";
-            var label = Section(Caption(value));
+            var row = new LinearLayout(Context);
+            row.SetGravity(GravityFlags.CenterVertical);
+            var left = PaperTheme.Label(Context!, title, 13, PaperTheme.SecondaryText);
+            var right = PaperTheme.Label(Context!, $"每侧 {value * .5f:0.#}%", 13, PaperTheme.PrimaryText, bold: true);
+            row.AddView(left, new RowParams(0, Wrap, 1));
+            row.AddView(right, Wrap, Wrap);
+            body.AddView(row, new RowParams(Fill, Wrap) { TopMargin = Dp(10), BottomMargin = Dp(4) });
+
             var seek = new SeekBar(Context) { Max = 30, Progress = value, ContentDescription = title };
+            PaperTheme.StyleSeekBar(Context!, seek, Color.ParseColor("#E7E7E7"), PaperTheme.Ink, Color.White, PaperTheme.Ink);
             seek.ProgressChanged += (_, args) =>
             {
                 if (!args.FromUser) return;
                 changed(args.Progress);
-                label.Text = Caption(args.Progress);
+                right.Text = $"每侧 {args.Progress * .5f:0.#}%";
                 ApplyMargins();
                 _prefs.Edit()!.PutInt(key, args.Progress)!.Apply();
             };
-            body.AddView(seek, Fill, Dp(44));
+            body.AddView(seek, Fill, Dp(36));
         }
 
-        TextView Section(string title)
+        void Section(string title, int topMargin = 0)
         {
-            var label = Label(title, 15, ink);
-            label.SetTypeface(Typeface.Default, TypefaceStyle.Bold);
-            label.Gravity = GravityFlags.CenterVertical;
-            body.AddView(label, Fill, Dp(40));
-            return label;
+            var label = PaperTheme.Label(Context!, title, 13, PaperTheme.SecondaryText, bold: true);
+            body.AddView(label, new RowParams(Fill, Wrap) { TopMargin = Dp(topMargin), BottomMargin = Dp(8) });
         }
 
         void Toggle(string title, bool value, Action<bool> changed)
         {
-            var option = new Switch(Context) { Text = title, Checked = value, TextSize = 15 };
-            option.SetTextColor(ink);
+            var option = new Switch(Context) { Text = title, Checked = value, TextSize = 13.5f };
+            option.SetTextColor(PaperTheme.PrimaryText);
+            PaperTheme.StyleSwitch(option);
             option.CheckedChange += (_, e) => changed(e.IsChecked);
-            body.AddView(option, Fill, Dp(48));
+            body.AddView(option, Fill, Dp(44));
         }
 
-        void Choices(string[] names, int selected, Action<int> apply, int columns = 3)
+        void Segmented(string[] names, int selected, Action<int> apply)
+        {
+            var track = new LinearLayout(Context)
+            {
+                Background = PaperTheme.Shape(Context!, PaperTheme.ControlHover, 9f)
+            };
+            track.SetPadding(Dp(3), Dp(3), Dp(3), Dp(3));
+            var buttons = new List<TextView>();
+            for (int i = 0; i < names.Length; i++)
+            {
+                var index = i;
+                var button = Label(names[i], 13f, PaperTheme.SecondaryText);
+                button.Focusable = true;
+                button.Click += (_, _) => { Select(index); apply(index); };
+                buttons.Add(button);
+                track.AddView(button, new RowParams(0, Dp(36), 1));
+            }
+            body.AddView(track, Fill, Wrap);
+            Select(selected);
+
+            void Select(int index)
+            {
+                for (int j = 0; j < buttons.Count; j++)
+                {
+                    var active = index == j;
+                    buttons[j].Selected = active;
+                    buttons[j].SetTextColor(active ? PaperTheme.PrimaryText : PaperTheme.SecondaryText);
+                    buttons[j].SetTypeface(Typeface.Default, active ? TypefaceStyle.Bold : TypefaceStyle.Normal);
+                    buttons[j].Background = active
+                        ? PaperTheme.Shape(Context!, PaperTheme.AppBackground, 7f, PaperTheme.StrongBorder)
+                        : null;
+                }
+            }
+        }
+
+        void OptionChips(string[] names, int selected, Action<int> apply, int columns)
         {
             var buttons = new List<TextView>();
             LinearLayout line = null!;
@@ -190,14 +252,17 @@ internal sealed partial class ReaderView
                 if (i % columns == 0)
                 {
                     line = new LinearLayout(Context);
-                    body.AddView(line, Fill, Dp(48));
+                    body.AddView(line, new RowParams(Fill, Wrap) { BottomMargin = Dp(6) });
                 }
                 var index = i;
-                var button = Label(names[i], 14, ink);
+                var button = Label(names[i], 13f, PaperTheme.PrimaryText);
                 button.Focusable = true;
                 button.Click += (_, _) => { Select(index); apply(index); };
                 buttons.Add(button);
-                line.AddView(button, new RowParams(0, Dp(43), 1) { RightMargin = Dp(4) });
+                line.AddView(button, new RowParams(0, Dp(38), 1)
+                {
+                    RightMargin = i % columns == columns - 1 ? 0 : Dp(6)
+                });
             }
             Select(selected);
 
@@ -205,9 +270,13 @@ internal sealed partial class ReaderView
             {
                 for (int j = 0; j < buttons.Count; j++)
                 {
-                    buttons[j].Selected = index == j;
-                    buttons[j].SetTextColor(index == j ? Color.White : ink);
-                    buttons[j].Background = Rounded(index == j ? rose : faint, 14);
+                    var active = index == j;
+                    buttons[j].Selected = active;
+                    buttons[j].SetTextColor(active ? Color.White : PaperTheme.PrimaryText);
+                    buttons[j].SetTypeface(Typeface.Default, active ? TypefaceStyle.Bold : TypefaceStyle.Normal);
+                    buttons[j].Background = active
+                        ? PaperTheme.Shape(Context!, PaperTheme.Ink, 8f)
+                        : PaperTheme.Shape(Context!, PaperTheme.AppBackground, 8f, PaperTheme.StrongBorder);
                 }
             }
         }

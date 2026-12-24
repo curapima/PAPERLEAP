@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.3 — 2026-12-24
+
+- Refine the Windows library backdrop with finer vinyl grooves and a frosted finish that lifts dark covers for better text contrast.
+- Bring the cover-inspired backdrop and monochrome paper theme to Android, with updated icons, dialogs, and reading controls.
+
 ## 0.6.2 — 2026-12-22
 
 - Enable HTTP/2 multiplexing with 1 MiB stream windows, RFC 8305 Happy Eyeballs dual-stack connection racing, and parallel CopyManga chapter directory fetching.

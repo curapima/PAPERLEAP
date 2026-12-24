@@ -1,6 +1,8 @@
 using System.Text.Json;
 using Android.Content;
+using Android.Content.Res;
 using Android.Graphics;
+using Android.Graphics.Drawables;
 using Android.Text;
 using Android.Views;
 using Uri = Android.Net.Uri;
@@ -64,94 +66,179 @@ public sealed partial class MainActivity
         _directory = null;
         SelectTab(false);
         _content.RemoveAllViews();
+
         var body = Column();
-        body.SetPadding(Dp(16), 0, Dp(16), 0);
+        var width = Resources!.Configuration!.ScreenWidthDp;
+        var edge = Dp(Math.Max(16, (width - 840) / 2));
+        body.SetPadding(edge, Dp(12), edge, 0);
         _content.AddView(body, Fill, Fill);
+
         var header = Row();
-        body.AddView(header, Fill, Dp(60));
+        body.AddView(header, Fill, Wrap);
         if (route == null)
         {
-            header.AddView(Label("本地书库", 22, Ink, true), Weighted(Fill));
-            header.AddView(Button("＋ 添加书库", () => Pick(PickLibrary), Rose, Color.White), Dp(116), Dp(44));
-            var intro = Label("选择漫画总目录，按文件夹浏览。读完一卷后继续翻页，即可打开下一卷。", 14, Muted);
-            intro.SetPadding(Dp(2), Dp(8), Dp(2), Dp(18));
+            if (_libraries.Count == 0) ClearBackdrop();
+            var titleGroup = Row();
+            titleGroup.AddView(Label("本地书库", 22, PaperTheme.PrimaryText, true), Wrap, Wrap);
+            if (_libraries.Count > 0)
+            {
+                var badge = PaperTheme.CountBadge(this, $"{_libraries.Count} 个目录");
+                titleGroup.AddView(badge, new RowParams(Wrap, Wrap) { LeftMargin = Dp(8) });
+            }
+            header.AddView(titleGroup, Weighted(Wrap));
+            var addBtn = PrimaryButton("＋ 添加书库", () => Pick(PickLibrary), size: 13f);
+            addBtn.SetPadding(Dp(14), 0, Dp(14), 0);
+            header.AddView(addBtn, Wrap, Dp(38));
+
+            var intro = Label("选择漫画总目录，按文件夹逐层浏览。读完一卷后继续翻页即可进入下一卷。", 12.5f, PaperTheme.LibrarySubtext);
+            intro.SetPadding(0, Dp(8), 0, Dp(14));
             body.AddView(intro, Fill, Wrap);
-            var scroll = new ScrollView(this);
+            body.AddView(PaperTheme.Hairline(this, PaperTheme.HairlineOverlay),
+                new RowParams(Fill, Math.Max(1, Dp(1))) { BottomMargin = Dp(16) });
+
+            var scroll = new ScrollView(this) { VerticalScrollBarEnabled = false };
             var roots = Column();
-            scroll.AddView(roots);
+            roots.SetPadding(0, 0, 0, Dp(24));
+            scroll.AddView(roots, Fill, Wrap);
             body.AddView(scroll, Fill, Fill);
+
             foreach (var root in _libraries)
             {
                 var tile = Row();
-                tile.Background = Rounded(Mist, 18);
-                tile.SetPadding(Dp(16), Dp(8), Dp(6), Dp(8));
-                var icon = new ImageView(this);
-                icon.SetImageResource(Resource.Drawable.folder);
-                tile.AddView(icon, Dp(30), Dp(38));
-                var name = Label(root.Path[0].Title, 16, Ink, true);
-                name.SetPadding(Dp(12), 0, Dp(8), 0);
+                tile.Background = PaperTheme.RippleSurface(this, PaperTheme.CardFrosted, 10f, PaperTheme.HairlineOverlay);
+                tile.SetPadding(Dp(14), Dp(12), Dp(10), Dp(12));
+                tile.AddView(PaperTheme.FolderStack(this, 18), Dp(46), Dp(54));
+
+                var textCol = Column();
+                textCol.SetPadding(Dp(14), 0, Dp(8), 0);
+                var name = Label(root.Path[0].Title, 15, PaperTheme.PrimaryText, true);
                 name.SetMaxLines(2);
                 name.Ellipsize = TextUtils.TruncateAt.End;
-                tile.AddView(name, Weighted(Fill));
+                textCol.AddView(name, Fill, Wrap);
+                var count = _shelf.Books.Count(b => b.Location?.Root == root.Root);
+                var sub = Label(count > 0 ? $"已有 {count} 条阅读记录" : "点击浏览书卷与子目录", 12, PaperTheme.SecondaryText);
+                sub.SetPadding(0, Dp(3), 0, 0);
+                textCol.AddView(sub, Fill, Wrap);
+                tile.AddView(textCol, Weighted(Wrap));
+
                 tile.Focusable = true;
                 tile.Click += (_, _) => ShowLibraries(root);
-                tile.AddView(Button("移除", () => RemoveLibrary(root), Mist, Rose), Dp(62), Dp(46));
-                roots.AddView(tile, new RowParams(Fill, Dp(80)) { BottomMargin = Dp(12) });
+                var remove = GhostButton("移除", () => RemoveLibrary(root), size: 12.5f, color: PaperTheme.Danger);
+                remove.SetPadding(Dp(10), 0, Dp(10), 0);
+                tile.AddView(remove, Wrap, Dp(38));
+                roots.AddView(tile, new RowParams(Fill, Wrap) { BottomMargin = Dp(10) });
             }
+
             if (_libraries.Count == 0)
             {
+                // Desktop LibraryEmptyState aesthetic: centered clean gallery card.
                 var empty = Column();
-                empty.Background = Rounded(Blush, 22);
-                empty.SetPadding(Dp(22), Dp(24), Dp(22), Dp(24));
-                empty.AddView(Label("把整套漫画放进书库", 19, Ink, true), Fill, Dp(40));
-                empty.AddView(Label("PDF、CBZ、ZIP、7Z 各自成卷。同一层的散图合成一本，按文件名自然排序。", 14, Ink));
-                empty.AddView(Button("选择文件夹", () => Pick(PickLibrary), Color.White, Rose),
-                    new RowParams(Dp(124), Dp(46)) { TopMargin = Dp(20) });
-                roots.AddView(empty);
+                empty.SetGravity(GravityFlags.CenterHorizontal);
+                empty.Background = PaperTheme.Shape(this, PaperTheme.CardFrosted, 14f, PaperTheme.HairlineOverlay);
+                empty.SetPadding(Dp(24), Dp(28), Dp(24), Dp(28));
+
+                var iconBadge = new FrameLayout(this)
+                {
+                    Background = PaperTheme.Shape(this, PaperTheme.ControlBackground, 14f)
+                };
+                var folderIcon = new ImageView(this);
+                folderIcon.SetImageResource(Resource.Drawable.folder);
+                folderIcon.ImageTintList = ColorStateList.ValueOf(PaperTheme.SecondaryText);
+                iconBadge.AddView(folderIcon, new FrameLayout.LayoutParams(Dp(24), Dp(24), GravityFlags.Center));
+                empty.AddView(iconBadge, Dp(54), Dp(54));
+
+                var emptyTitle = Label("还没有书库", 17, PaperTheme.PrimaryText, true);
+                emptyTitle.Gravity = GravityFlags.Center;
+                emptyTitle.SetPadding(0, Dp(16), 0, 0);
+                empty.AddView(emptyTitle, Fill, Wrap);
+
+                var emptyDesc = Label("PDF、CBZ、ZIP、7Z 各自成卷。同一层的散图合成一本，按文件名自然排序。", 13, PaperTheme.SecondaryText);
+                emptyDesc.Gravity = GravityFlags.Center;
+                emptyDesc.SetPadding(0, Dp(8), 0, 0);
+                empty.AddView(emptyDesc, Fill, Wrap);
+
+                var pickBtn = PrimaryButton("＋ 添加书库", () => Pick(PickLibrary), size: 13.5f);
+                pickBtn.SetPadding(Dp(20), 0, Dp(20), 0);
+                empty.AddView(pickBtn, new RowParams(Wrap, Dp(42)) { TopMargin = Dp(20) });
+                roots.AddView(empty, new RowParams(Fill, Wrap) { TopMargin = Dp(8) });
             }
             return;
         }
 
-        header.AddView(Button("‹ 上级", LibraryBack, Mist, Rose), Dp(68), Dp(42));
+        // Folder header: outlined back button + clickable breadcrumbs + refresh ghost action.
+        var backBtn = new ImageButton(this)
+        {
+            ContentDescription = "返回上级",
+            Background = PaperTheme.RippleSurface(this, PaperTheme.AppBackground, 8f, PaperTheme.StrongBorder)
+        };
+        backBtn.SetImageResource(Resource.Drawable.arrow_left);
+        backBtn.ImageTintList = ColorStateList.ValueOf(PaperTheme.PrimaryText);
+        backBtn.SetScaleType(ImageView.ScaleType.CenterInside);
+        backBtn.SetPadding(Dp(9), Dp(9), Dp(9), Dp(9));
+        backBtn.Click += (_, _) => LibraryBack();
+        header.AddView(backBtn, new RowParams(Dp(38), Dp(36)) { RightMargin = Dp(10) });
+
         var crumbs = new HorizontalScrollView(this) { HorizontalScrollBarEnabled = false };
         var path = Row();
         crumbs.AddView(path);
         for (int i = 0; i < route.Path.Length; i++)
         {
             int length = i + 1;
-            var segment = Button((i == 0 ? "" : " ›  ") + route.Path[i].Title,
-                () => ShowLibraries(route with { Path = route.Path[..length] }), Paper, Ink);
-            segment.SetPadding(Dp(8), 0, Dp(6), 0);
-            segment.SetSingleLine();
-            path.AddView(segment, Wrap, Dp(46));
+            bool current = i == route.Path.Length - 1;
+            if (i > 0)
+            {
+                var sep = Label("›", 13, PaperTheme.MutedText);
+                sep.SetPadding(Dp(2), 0, Dp(2), 0);
+                path.AddView(sep, Wrap, Wrap);
+            }
+            var segment = GhostButton(route.Path[i].Title,
+                () => ShowLibraries(route with { Path = route.Path[..length] }),
+                size: 13.5f,
+                color: current ? PaperTheme.PrimaryText : PaperTheme.LibrarySubtext,
+                bold: current);
+            segment.SetPadding(Dp(6), 0, Dp(6), 0);
+            segment.Enabled = !current;
+            path.AddView(segment, Wrap, Dp(36));
         }
-        header.AddView(crumbs, Weighted(Fill));
+        header.AddView(crumbs, Weighted(Dp(36)));
         crumbs.Post(() => crumbs.ScrollTo(path.Width, 0));
-        header.AddView(Button("刷新", () => ShowLibraries(route), Paper, Rose), Dp(54), Dp(44));
+
+        var refresh = GhostButton("刷新", () => ShowLibraries(route), size: 12.5f, color: PaperTheme.SecondaryText);
+        refresh.SetPadding(Dp(10), 0, Dp(6), 0);
+        header.AddView(refresh, Wrap, Dp(36));
+
         var tools = Row();
-        var query = new EditText(this)
-        {
-            Hint = "在当前目录中查找", TextSize = 14, Background = Rounded(Mist, 14),
-            Text = _filter, ImeOptions = Android.Views.InputMethods.ImeAction.Done
-        };
-        query.SetSingleLine();
-        query.SetTextColor(Ink);
-        query.SetHintTextColor(Muted);
-        query.SetPadding(Dp(14), 0, Dp(10), 0);
-        tools.AddView(query, Weighted(Dp(44)));
-        tools.AddView(new Space(this), Dp(10), 1);
-        var sort = Button(SortNames[(int)_sort] + " ▾", () =>
+        tools.SetPadding(0, Dp(12), 0, Dp(10));
+        var query = PaperTheme.SearchInput(this, "筛选当前目录…", _filter);
+        query.ImeOptions = Android.Views.InputMethods.ImeAction.Done;
+        tools.AddView(query, Weighted(Dp(40)));
+        tools.AddView(new Space(this), Dp(8), 1);
+        var sort = OutlinedButton(SortNames[(int)_sort] + " ▾", () =>
             new AlertDialog.Builder(this).SetTitle("排序与筛选")!.SetItems(SortNames, (_, e) =>
             {
                 _sort = (LibrarySort)e.Which;
                 _preferences.Edit()!.PutInt("sort", e.Which)!.Apply();
                 ShowLibraries(route);
-            })!.Show(), Blush, Rose);
-        tools.AddView(sort, Dp(110), Dp(44));
-        body.AddView(tools, Fill, Dp(54));
-        var status = Label("正在读取目录…", 13, Muted);
-        body.AddView(status, Fill, Dp(40));
-        var list = _listing = new ListView(this) { Divider = null, VerticalScrollBarEnabled = false };
+            })!.Show(), size: 12.5f);
+        sort.SetPadding(Dp(12), 0, Dp(12), 0);
+        tools.AddView(sort, Wrap, Dp(40));
+        body.AddView(tools, Fill, Wrap);
+
+        var status = Label("正在读取目录…", 12, PaperTheme.SecondaryText);
+        status.SetPadding(Dp(2), 0, Dp(2), Dp(8));
+        body.AddView(status, Fill, Wrap);
+        body.AddView(PaperTheme.Hairline(this, PaperTheme.HairlineOverlay),
+            new RowParams(Fill, Math.Max(1, Dp(1))));
+
+        var list = _listing = new ListView(this)
+        {
+            Divider = new ColorDrawable(PaperTheme.SubtleBorder),
+            DividerHeight = Math.Max(1, Dp(1)),
+            VerticalScrollBarEnabled = false
+        };
+        list.SetClipToPadding(false);
+        list.SetPadding(0, 0, 0, Dp(18));
+        list.Selector = new ColorDrawable(Color.Transparent);
         body.AddView(list, Fill, Fill);
         var adapter = new VolumeAdapter(this);
         list.Adapter = adapter;
@@ -195,7 +282,7 @@ public sealed partial class MainActivity
             var all = _directory.Volumes(route);
             adapter.Items = LibraryIndex.Filter(all, _shelf.Books, _filter, _sort);
             status.Text = all.Length == 0 ? "此目录没有支持的漫画。" :
-                adapter.Count == 0 ? "没有匹配项" : $"共 {adapter.Count} 项   ·   点击文件夹进入下一级";
+                adapter.Count == 0 ? "没有匹配项" : $"共 {adapter.Count} 项 · 点击文件夹进入下一级";
             adapter.NotifyDataSetChanged();
             list.SetSelection(0);
         }
@@ -274,26 +361,30 @@ public sealed partial class MainActivity
             var images = book.Location!.ImagesOnly && book.Id == book.Location.Path[^1].Address;
             var folder = book.Location.ImagesOnly && !images;
             var row = owner.Row();
-            row.SetPadding(0, owner.Dp(6), 0, owner.Dp(6));
+            row.Background = PaperTheme.GhostRipple(owner, 8f);
+            row.SetPadding(owner.Dp(2), owner.Dp(10), owner.Dp(4), owner.Dp(10));
             if (folder)
             {
-                var icon = new ImageView(owner) { Background = owner.Rounded(Blush, 14) };
-                icon.SetImageResource(Resource.Drawable.folder);
-                icon.SetPadding(owner.Dp(14), 0, owner.Dp(14), 0);
-                row.AddView(icon, owner.Dp(56), owner.Dp(64));
+                row.AddView(PaperTheme.FolderStack(owner, 20), owner.Dp(56), owner.Dp(72));
             }
-            else row.AddView(owner.Cover(book), owner.Dp(56), owner.Dp(76));
+            else
+            {
+                var savedEntry = owner._shelf.Find(book.Id);
+                row.AddView(owner.Cover(savedEntry ?? book, feedBackdrop: position == 0), owner.Dp(56), owner.Dp(76));
+            }
             var labels = owner.Column();
-            labels.SetPadding(owner.Dp(14), 0, 0, 0);
-            var title = owner.Label(images ? $"本层图片 · {owner._directory!.ImageCount} 页" : book.Title, 16, Ink, true);
+            labels.SetPadding(owner.Dp(14), 0, owner.Dp(8), 0);
+            var title = owner.Label(images ? $"本层图片 · {owner._directory!.ImageCount} 页" : book.Title, 15, PaperTheme.PrimaryText, true);
             title.SetMaxLines(2);
             title.Ellipsize = TextUtils.TruncateAt.End;
             labels.AddView(title);
             var hint = owner._shelf.Find(book.Id) is { } saved ? ProgressText(saved) :
                 folder ? "文件夹" : images ? "按自然顺序阅读" : "尚未阅读";
-            labels.AddView(owner.Label(hint, 13, Muted), Fill, owner.Dp(26));
+            var sub = owner.Label(hint, 12.5f, PaperTheme.SecondaryText);
+            sub.SetPadding(0, owner.Dp(4), 0, 0);
+            labels.AddView(sub, Fill, Wrap);
             row.AddView(labels, owner.Weighted(Wrap));
-            row.AddView(owner.Label(" › ", 22, Rose));
+            row.AddView(owner.Label("›", 20, PaperTheme.MutedText));
             return row;
         }
     }

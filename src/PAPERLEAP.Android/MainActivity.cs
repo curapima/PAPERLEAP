@@ -20,7 +20,8 @@ namespace Paperleap.Mobile;
 public sealed partial class MainActivity : Activity
 {
     private const int PickFile = 1, PickFolder = 2, PickLibrary = 3;
-    private FrameLayout _root = null!, _content = null!;
+    private FrameLayout _root = null!, _content = null!, _homeStage = null!;
+    private VinylBackdropView _backdrop = null!;
     private LinearLayout _home = null!;
     private Bookshelf _shelf = null!;
     private ISharedPreferences _preferences = null!;
@@ -68,6 +69,17 @@ public sealed partial class MainActivity : Activity
             ShowLibraries(path == null ? null : System.Text.Json.JsonSerializer.Deserialize<LibraryLocation>(path),
                 state.GetInt("selection"));
         }
+    }
+
+    internal void ShowBackdrop(string key, Bitmap? bitmap)
+    {
+        if (IsDestroyed || _reader != null) return;
+        _backdrop.Show(key, bitmap);
+    }
+
+    internal void ClearBackdrop()
+    {
+        if (!IsDestroyed) _backdrop.Clear();
     }
 
     protected override void OnNewIntent(Intent? intent)
@@ -147,7 +159,10 @@ public sealed partial class MainActivity : Activity
     {
         base.OnTrimMemory(level);
         if (level >= TrimMemory.UiHidden || level == TrimMemory.RunningLow)
+        {
             OnlineBook.TrimMemory();
+            if (level >= TrimMemory.UiHidden) _backdrop.Clear();
+        }
     }
 
     protected override void OnResume()
@@ -196,6 +211,7 @@ public sealed partial class MainActivity : Activity
         _online?.Close();
         _downloads?.Dismiss();
         _reader?.Close();
+        _backdrop.Clear();
         if (OperatingSystem.IsAndroidVersionAtLeast(33) && _back != null)
             OnBackInvokedDispatcher.UnregisterOnBackInvokedCallback(_back);
         base.OnDestroy();
@@ -321,9 +337,20 @@ public sealed partial class MainActivity : Activity
         CancelOpening();
         using var request = _opening = new CancellationTokenSource();
         var token = request.Token;
-        var overlay = Label("正在打开…   点此取消", 15, Ink, true);
-        overlay.Gravity = GravityFlags.Center;
-        overlay.SetBackgroundColor(Color.Argb(230, 255, 249, 247));
+        var overlay = new FrameLayout(this);
+        overlay.SetBackgroundColor(Color.Argb(226, 248, 248, 248));
+        var card = Column();
+        card.Background = PaperTheme.Shape(this, PaperTheme.AppBackground, 14f, PaperTheme.SubtleBorder);
+        card.SetPadding(Dp(28), Dp(20), Dp(28), Dp(20));
+        card.Elevation = Dp(8);
+        var heading = Label("正在打开…", 15, PaperTheme.PrimaryText, true);
+        heading.Gravity = GravityFlags.Center;
+        card.AddView(heading, Wrap, Wrap);
+        var hint = Label("轻触任意处取消", 12, PaperTheme.SecondaryText);
+        hint.Gravity = GravityFlags.Center;
+        hint.SetPadding(0, Dp(6), 0, 0);
+        card.AddView(hint, Wrap, Wrap);
+        overlay.AddView(card, new FrameLayout.LayoutParams(Wrap, Wrap, GravityFlags.Center));
         overlay.Click += (_, _) => CancelOpening();
         _loading = overlay;
         _root.AddView(overlay, Fill, Fill);
@@ -447,8 +474,8 @@ public sealed partial class MainActivity : Activity
             OpenPrevious = order.OpenPrevious is { } previous ? () => { BeginChapterSwitch(); previous(); } : null
         }, initialWidth, initialHeight);
         _reading = current;
-        _home.Visibility = ViewStates.Gone;
-        _root.SetBackgroundColor(Color.Black);
+        _homeStage.Visibility = ViewStates.Gone;
+        _root.SetBackgroundColor(PaperTheme.ReaderPalettes[0].Canvas);
         _root.AddView(_reader, Fill, Fill);
         if (!wasSwitching) SetImmersive(true);
     }
@@ -471,9 +498,10 @@ public sealed partial class MainActivity : Activity
         _reader = null;
         _reading = null;
         _switchingChapter = true;
-        _root.SetBackgroundColor(Color.Black);
-        _home.Visibility = ViewStates.Gone;
-        var label = _chapterStatus = Label("正在切换章节…", 14, Color.Rgb(255, 169, 188));
+        var dark = PaperTheme.ReaderPalettes[0];
+        _root.SetBackgroundColor(dark.Canvas);
+        _homeStage.Visibility = ViewStates.Gone;
+        var label = _chapterStatus = Label("正在切换章节…", 13, dark.Primary);
         label.Gravity = GravityFlags.Center;
         label.Visibility = ViewStates.Invisible;
         _root.AddView(label, Fill, Fill);
@@ -490,8 +518,8 @@ public sealed partial class MainActivity : Activity
         _switchingChapter = false;
         ClearChapterSwitchOverlay();
         if (_reader != null) return;
-        _root.SetBackgroundColor(Paper);
-        _home.Visibility = ViewStates.Visible;
+        _root.SetBackgroundColor(PaperTheme.BackdropPaper);
+        _homeStage.Visibility = ViewStates.Visible;
         SetImmersive(false);
         if (_localTab) ShowLibraries(_route, _listing?.FirstVisiblePosition ?? 0);
         else if (_online == null) ShowShelf();
@@ -515,8 +543,8 @@ public sealed partial class MainActivity : Activity
         _root.RemoveView(_reader);
         _reader = null;
         _reading = null;
-        _root.SetBackgroundColor(Paper);
-        _home.Visibility = ViewStates.Visible;
+        _root.SetBackgroundColor(PaperTheme.BackdropPaper);
+        _homeStage.Visibility = ViewStates.Visible;
         SetImmersive(false);
         if (_localTab) ShowLibraries(_route, _listing?.FirstVisiblePosition ?? 0);
         else if (_online == null) ShowShelf();

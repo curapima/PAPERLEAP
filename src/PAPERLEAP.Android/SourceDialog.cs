@@ -22,21 +22,29 @@ internal sealed partial class OnlineBrowser
         if (current is not IConfigurableComicSource source) return;
         var account = source as IAccountComicSource;
         var configured = source.Settings.Authorization.Length != 0;
+
         var view = new LinearLayout(_activity) { Orientation = Orientation.Vertical };
-        view.SetPadding(Dp(20), Dp(16), Dp(20), Dp(16));
+        view.SetPadding(Dp(20), Dp(18), Dp(20), Dp(18));
+
         var header = Row();
-        header.AddView(Label(source.Name, 18, Ink, true), Flexible(54));
-        var close = Pill("关闭", () => _accountDialog?.Dismiss());
-        header.AddView(close, Wrap, Dp(40));
+        header.AddView(Label(source.Name, 18, PaperTheme.PrimaryText, true), Flexible(42));
+        var close = Outlined("关闭", () => _accountDialog?.Dismiss());
+        header.AddView(close, Wrap, Dp(36));
         view.AddView(header, Fill, Wrap);
-        var status = Label(SourceProfiles.NeedsReset(source) ? "无法读取凭据，请恢复默认后重新设置。" :
-            configured ? "已保存凭据，留空保留原令牌" : "游客模式", 13, Rose);
-        status.SetPadding(0, Dp(6), 0, Dp(10));
+
+        var needsReset = SourceProfiles.NeedsReset(source);
+        var status = Label(needsReset ? "无法读取凭据，请恢复默认后重新设置。" :
+            configured ? "已保存凭据，留空保留原令牌" : "游客模式",
+            12.5f, needsReset ? PaperTheme.Danger : PaperTheme.SecondaryText);
+        status.SetPadding(0, Dp(6), 0, Dp(12));
         view.AddView(status, Fill, Wrap);
-        var scroll = new ScrollView(_activity);
+        view.AddView(PaperTheme.Hairline(_activity), new LayoutParams(Fill, Math.Max(1, Dp(1))) { BottomMargin = Dp(10) });
+
+        var scroll = new ScrollView(_activity) { VerticalScrollBarEnabled = false };
         var fields = new LinearLayout(_activity) { Orientation = Orientation.Vertical };
         scroll.AddView(fields, Fill, Wrap);
         view.AddView(scroll, new LayoutParams(Fill, Wrap, 1));
+
         var controls = new List<View>();
         var cancel = new CancellationTokenSource();
         var token = cancel.Token;
@@ -45,12 +53,15 @@ internal sealed partial class OnlineBrowser
         EditText secret = null!;
         TextView logout = null!;
         EditText? email = null, password = null, endpoint = null;
+
         if (account != null)
         {
+            Heading("登录账号");
             Description($"邮箱登录仅发送到 {source.Website.Host}，不同地区的凭据分开保存。");
             email = Field("邮箱", InputTypes.TextVariationEmailAddress);
             password = Field("密码", InputTypes.TextVariationPassword);
-            Pair(("登录并保存", Operation.Login), ("查询额度", Operation.Quota), true);
+            Pair(("登录并保存", Operation.Login), ("查询额度", Operation.Quota), primaryFirst: true, dangerFirst: false);
+            fields.AddView(PaperTheme.Hairline(_activity), new LayoutParams(Fill, Math.Max(1, Dp(1))) { TopMargin = Dp(14), BottomMargin = Dp(6) });
             Heading("或使用令牌");
         }
         else
@@ -59,17 +70,20 @@ internal sealed partial class OnlineBrowser
             endpoint = Field("HTTPS 地址", InputTypes.TextVariationUri);
             endpoint.Text = source.Settings.ApiBaseUrl;
             Description("修改地址会清除原令牌。请仅向信任的地址提供新令牌。");
+            fields.AddView(PaperTheme.Hairline(_activity), new LayoutParams(Fill, Math.Max(1, Dp(1))) { TopMargin = Dp(8), BottomMargin = Dp(6) });
             Heading("访问令牌");
         }
+
         Description(AccountSettings.TokenHint(source));
         secret = Field(configured ? "输入新令牌以替换" : "粘贴令牌（选填）", InputTypes.TextVariationPassword);
-        var save = Pill("保存设置", () => _ = ApplyAsync(Operation.Save), true);
-        fields.AddView(save, new LayoutParams(Fill, Dp(46)) { TopMargin = Dp(6), BottomMargin = Dp(8) });
+        var save = Primary("保存设置", () => _ = ApplyAsync(Operation.Save));
+        fields.AddView(save, new LayoutParams(Fill, Dp(42)) { TopMargin = Dp(6), BottomMargin = Dp(8) });
         controls.Add(save);
         Description("本机加密保存凭据，不保存登录密码。");
-        logout = Pair(("退出账号", Operation.Logout), ("恢复默认", Operation.Reset), false);
+        logout = Pair(("退出账号", Operation.Logout), ("恢复默认", Operation.Reset), primaryFirst: false, dangerFirst: true);
         logout.Enabled = configured;
-        if (!configured) logout.Alpha = .5f;
+        if (!configured) logout.Alpha = .45f;
+
         dialog.Window?.AddFlags(WindowManagerFlags.Secure);
         dialog.Window?.SetSoftInputMode(SoftInput.AdjustResize);
         dialog.DismissEvent += (_, _) =>
@@ -85,14 +99,14 @@ internal sealed partial class OnlineBrowser
 
         void Heading(string title)
         {
-            var label = Label(title, 15, Ink, true);
-            label.SetPadding(0, Dp(10), 0, Dp(6));
+            var label = Label(title, 14, PaperTheme.PrimaryText, true);
+            label.SetPadding(0, Dp(8), 0, Dp(6));
             fields.AddView(label);
         }
 
         void Description(string text)
         {
-            var label = Label(text, 13, Muted);
+            var label = Label(text, 12, PaperTheme.SecondaryText);
             label.SetPadding(0, 0, 0, Dp(8));
             fields.AddView(label);
         }
@@ -101,27 +115,33 @@ internal sealed partial class OnlineBrowser
         {
             var input = new EditText(_activity)
             {
-                Background = Rounded(Mist, 12), TextSize = 14, Hint = hint, SaveEnabled = false,
+                Background = PaperTheme.InputBackground(_activity, 8f),
+                TextSize = 14,
+                Hint = hint,
+                SaveEnabled = false,
                 ImportantForAutofill = ImportantForAutofill.No,
                 ImeOptions = ImeAction.Done | (ImeAction)ImeFlags.NoPersonalizedLearning
             };
             input.SetSingleLine();
             input.InputType = InputTypes.ClassText | InputTypes.TextFlagNoSuggestions | variation;
             input.SetPadding(Dp(12), 0, Dp(12), 0);
-            input.SetTextColor(Ink);
-            input.SetHintTextColor(Muted);
-            fields.AddView(input, new LayoutParams(Fill, Dp(46)) { BottomMargin = Dp(8) });
+            input.SetTextColor(PaperTheme.PrimaryText);
+            input.SetHintTextColor(PaperTheme.MutedText);
+            fields.AddView(input, new LayoutParams(Fill, Dp(42)) { BottomMargin = Dp(8) });
             controls.Add(input);
             return input;
         }
 
-        TextView Pair((string Text, Operation Op) first, (string Text, Operation Op) second, bool primary)
+        TextView Pair((string Text, Operation Op) first, (string Text, Operation Op) second,
+            bool primaryFirst, bool dangerFirst)
         {
             var row = Row();
-            var a = Pill(first.Text, () => _ = ApplyAsync(first.Op), primary);
-            var b = Pill(second.Text, () => _ = ApplyAsync(second.Op));
-            row.AddView(a, Flexible(44));
-            row.AddView(b, Flexible(44, 0));
+            var a = primaryFirst
+                ? Primary(first.Text, () => _ = ApplyAsync(first.Op))
+                : Outlined(first.Text, () => _ = ApplyAsync(first.Op), dangerFirst ? PaperTheme.Danger : null);
+            var b = Outlined(second.Text, () => _ = ApplyAsync(second.Op));
+            row.AddView(a, Flexible(40));
+            row.AddView(b, Flexible(40, 0));
             fields.AddView(row, Fill, Wrap);
             controls.Add(a);
             controls.Add(b);
@@ -139,6 +159,7 @@ internal sealed partial class OnlineBrowser
             try
             {
                 SourceConnectionSettings settings;
+                status.SetTextColor(PaperTheme.SecondaryText);
                 if (op == Operation.Login)
                 {
                     status.Text = "正在登录…";
@@ -157,6 +178,7 @@ internal sealed partial class OnlineBrowser
                         var result = await account!.GetQuotaAsync(settings, token);
                         token.ThrowIfCancellationRequested();
                         var reset = result.ResetInSeconds > 0 ? $"，约 {result.ResetInSeconds / 3600d:F1} 小时后重置" : "";
+                        status.SetTextColor(PaperTheme.PrimaryText);
                         status.Text = $"已用 {result.Usage} / {result.Limit} 张，剩余 {Math.Max(0, result.Limit - result.Usage)} 张{reset}";
                         return;
                     }
@@ -188,6 +210,7 @@ internal sealed partial class OnlineBrowser
             catch (Exception error)
             {
                 if (token.IsCancellationRequested) return;
+                status.SetTextColor(PaperTheme.Danger);
                 status.Text = saving ? "无法保存到本机，请检查设备存储或恢复默认设置。" :
                     error is ArgumentException ? error.Message :
                     op == Operation.Login ? "登录失败，请检查邮箱、密码和网络连接。" : "额度查询失败，请检查网络或重新登录。";

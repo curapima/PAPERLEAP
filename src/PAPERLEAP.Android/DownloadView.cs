@@ -1,4 +1,5 @@
 using Android.Graphics;
+using Android.Graphics.Drawables;
 using Android.Text;
 using Android.Views;
 using PAPERLEAP.Online;
@@ -75,16 +76,28 @@ public sealed partial class MainActivity
         await Downloads.Ready;
         if (IsDestroyed || IsFinishing || _downloads != null) return;
         var view = Column();
-        view.SetPadding(Dp(18), Dp(12), Dp(18), Dp(12));
+        view.SetPadding(Dp(20), Dp(16), Dp(20), Dp(16));
+
         var top = Row();
-        var heading = Label(bookId == null ? "离线下载" : "本书下载", 20, Ink, true);
-        top.AddView(heading, Weighted(Fill));
-        top.AddView(Button("关闭", () => _downloads?.Dismiss(), Mist, Rose), Dp(70), Dp(42));
-        view.AddView(top, Fill, Dp(56));
-        var summary = Label("", 13, Muted);
-        summary.SetPadding(0, Dp(6), 0, Dp(10));
+        var heading = Label(bookId == null ? "离线下载" : "本书下载", 18, PaperTheme.PrimaryText, true);
+        top.AddView(heading, Weighted(Wrap));
+        var closeBtn = OutlinedButton("关闭", () => _downloads?.Dismiss(), size: 12.5f);
+        closeBtn.SetPadding(Dp(12), 0, Dp(12), 0);
+        top.AddView(closeBtn, Wrap, Dp(34));
+        view.AddView(top, Fill, Wrap);
+
+        var summary = Label("", 12.5f, PaperTheme.SecondaryText);
+        summary.SetPadding(0, Dp(8), 0, Dp(12));
         view.AddView(summary, Fill, Wrap);
-        var list = new ListView(this) { Divider = null };
+        view.AddView(PaperTheme.Hairline(this), new RowParams(Fill, Math.Max(1, Dp(1))));
+
+        var list = new ListView(this)
+        {
+            Divider = new ColorDrawable(PaperTheme.SubtleBorder),
+            DividerHeight = Math.Max(1, Dp(1)),
+            VerticalScrollBarEnabled = false
+        };
+        list.Selector = new ColorDrawable(Color.Transparent);
         var adapter = new DownloadAdapter(this);
         list.Adapter = adapter;
         list.ItemClick += (_, args) =>
@@ -92,14 +105,17 @@ public sealed partial class MainActivity
             if (args.Position < adapter.Count) Manage(adapter[args.Position]);
         };
         view.AddView(list, new RowParams(Fill, 0, 1));
+
         var controls = Row();
-        var pause = Button("暂停全部", () => Downloads.Pause(bookId: bookId), Blush, Rose);
-        var resume = Button("全部续传", () =>
-            _ = QueueAsync(adapter.Items.Where(s => !s.Complete).Select(s => s.Info)), Rose, Color.White);
-        controls.AddView(pause, Weighted(Dp(46)));
-        controls.AddView(new Space(this), Dp(10), 1);
-        controls.AddView(resume, Weighted(Dp(46)));
-        view.AddView(controls, Fill, Dp(56));
+        controls.SetPadding(0, Dp(12), 0, 0);
+        var pause = OutlinedButton("暂停全部", () => Downloads.Pause(bookId: bookId), size: 13f);
+        var resume = PrimaryButton("全部续传", () =>
+            _ = QueueAsync(adapter.Items.Where(s => !s.Complete).Select(s => s.Info)), size: 13f);
+        controls.AddView(pause, Weighted(Dp(40)));
+        controls.AddView(new Space(this), Dp(8), 1);
+        controls.AddView(resume, Weighted(Dp(40)));
+        view.AddView(controls, Fill, Wrap);
+
         var dialog = _downloads = new AlertDialog.Builder(this).SetView(view)!.Create()!;
         dialog.DismissEvent += (_, _) =>
         {
@@ -109,7 +125,7 @@ public sealed partial class MainActivity
         Downloads.Changed += Refresh;
         Refresh();
         dialog.Show();
-        dialog.Window?.SetLayout(Fill, (int)(_root.Height * .84));
+        dialog.Window?.SetLayout(Fill, (int)(_root.Height * .82));
 
         void Refresh()
         {
@@ -117,12 +133,12 @@ public sealed partial class MainActivity
                 .OrderBy(s => s.Info.Title).ThenBy(s => s.Info.Chapter.Group).ThenBy(s => s.Info.Position).ToArray();
             var items = adapter.Items;
             summary.Text = items.Length == 0 ? "还没有下载。到在线章节目录，长按章节下载，或选择整组下载。" :
-                $"完成 {items.Count(s => s.Complete)} / {items.Length} 章   ·   {items.Sum(s => s.Bytes) / 1048576d:F1} MB\n点选章节阅读或管理，删除不会清除进度。";
+                $"完成 {items.Count(s => s.Complete)} / {items.Length} 章 · {items.Sum(s => s.Bytes) / 1048576d:F1} MB\n点选章节阅读或管理，删除不会清除进度。";
             controls.Visibility = items.Any(s => !s.Complete) ? ViewStates.Visible : ViewStates.Gone;
             pause.Enabled = items.Any(s => Downloads.Busy(s.Info.Key));
             resume.Enabled = items.Any(s => !s.Complete && !Downloads.Busy(s.Info.Key) && Downloads.Matches(s.Info));
-            pause.Alpha = pause.Enabled ? 1 : .5f;
-            resume.Alpha = resume.Enabled ? 1 : .5f;
+            pause.Alpha = pause.Enabled ? 1 : .42f;
+            resume.Alpha = resume.Enabled ? 1 : .42f;
             adapter.NotifyDataSetChanged();
         }
 
@@ -168,24 +184,29 @@ public sealed partial class MainActivity
             if (view == null)
             {
                 view = owner.Column();
-                view.SetPadding(0, owner.Dp(10), 0, owner.Dp(12));
-                var title = owner.Label("", 15, Ink, true);
+                view.SetPadding(0, owner.Dp(12), 0, owner.Dp(12));
+                var title = owner.Label("", 14, PaperTheme.PrimaryText, true);
                 title.SetMaxLines(2);
                 title.Ellipsize = TextUtils.TruncateAt.End;
                 view.AddView(title);
-                view.AddView(owner.Label("", 13, Rose));
-                view.AddView(new ProgressBar(owner, null, Android.Resource.Attribute.ProgressBarStyleHorizontal), Fill, owner.Dp(12));
+                var sub = owner.Label("", 12, PaperTheme.SecondaryText);
+                sub.SetPadding(0, owner.Dp(4), 0, owner.Dp(8));
+                view.AddView(sub);
+                view.AddView(PaperTheme.SlimProgress(owner), Fill, owner.Dp(3));
             }
             var state = this[position];
             var c = state.Info;
-            var titleText = (TextView)view.GetChildAt(0)!;
-            titleText.Text = $"{c.Title} · {c.Chapter.Title}";
+            ((TextView)view.GetChildAt(0)!).Text = $"{c.Title} · {c.Chapter.Title}";
             var progress = (ProgressBar)view.GetChildAt(2)!;
             progress.Max = Math.Max(1, c.Pages.Length);
             progress.Progress = state.Saved;
-            var status = !Downloads.Matches(c) ? "请切回下载时的账号和线路" :
-                state.Complete ? "已下载" : Downloads.Busy(c.Key) ? "下载中" : Downloads.Error(c.Key) ?? "已暂停";
-            ((TextView)view.GetChildAt(1)!).Text = $"{Downloads.Source(c.Source)?.Name}   {status}   {state.Saved} / {c.Pages.Length} 页";
+            var error = Downloads.Error(c.Key);
+            var mismatched = !Downloads.Matches(c);
+            var status = mismatched ? "请切回下载时的账号和线路" :
+                state.Complete ? "已下载" : Downloads.Busy(c.Key) ? "下载中" : error ?? "已暂停";
+            var subLabel = (TextView)view.GetChildAt(1)!;
+            subLabel.SetTextColor(mismatched || error != null ? PaperTheme.Danger : PaperTheme.SecondaryText);
+            subLabel.Text = $"{Downloads.Source(c.Source)?.Name} · {status} · {state.Saved} / {c.Pages.Length} 页";
             return view;
         }
     }

@@ -1,5 +1,6 @@
 using Android.App;
 using Android.Content;
+using Android.Content.Res;
 using Android.Graphics;
 using Android.Graphics.Drawables;
 using Android.Text;
@@ -15,11 +16,8 @@ internal sealed partial class OnlineBrowser : LinearLayout
 {
     private const int Fill = ViewGroup.LayoutParams.MatchParent;
     private const int Wrap = ViewGroup.LayoutParams.WrapContent;
-    private static readonly Color Ink = Color.ParseColor("#302637");
-    private static readonly Color Muted = Color.ParseColor("#796D7D");
-    private static readonly Color Rose = Color.ParseColor("#AD365B");
-    private static readonly Color Blush = Color.ParseColor("#FFE3E9");
-    private static readonly Color Mist = Color.ParseColor("#F4EBED");
+    private static readonly Color Ink = PaperTheme.PrimaryText;
+    private static readonly Color Muted = PaperTheme.SecondaryText;
     private static readonly ChapterResumeCache ResumeCache = new(TimeProvider.System);
     private readonly Activity _activity;
     private readonly Action<BookEntry, IBook, ReadingOrder?> _read;
@@ -65,49 +63,50 @@ internal sealed partial class OnlineBrowser : LinearLayout
         _favorite = favorite;
         _lookup = lookup;
         Orientation = Orientation.Vertical;
-        SetPadding(Dp(16), Dp(6), Dp(16), 0);
+        var width = activity.Resources!.Configuration!.ScreenWidthDp;
+        var edge = Dp(Math.Max(16, (width - 840) / 2));
+        SetPadding(edge, Dp(12), edge, 0);
         var saved = activity.GetPreferences(FileCreationMode.Private)?.GetString("source", null);
         _source = OnlineBook.Sources.FirstOrDefault(s => s.Id == saved) ?? OnlineBook.Sources[0];
 
         _catalog = new LinearLayout(activity) { Orientation = Orientation.Vertical };
         AddView(_catalog, Fill, Fill);
+
+        // Desktop OnlineLibraryView search bar: crisp white outlined input + solid ink CTA.
         var search = Row();
-        _query = new EditText(activity)
-        {
-            Hint = "搜索漫画名",
-            TextSize = 15,
-            Background = Rounded(Mist, 16),
-            ImeOptions = ImeAction.Search,
-            InputType = InputTypes.ClassText
-        };
-        _query.SetSingleLine();
-        _query.SetTextColor(Ink);
-        _query.SetHintTextColor(Muted);
-        _query.SetPadding(Dp(16), 0, Dp(12), 0);
+        _query = PaperTheme.SearchInput(activity, "输入漫画名称搜索…");
+        _query.ImeOptions = ImeAction.Search;
+        _query.InputType = InputTypes.ClassText;
         _query.EditorAction += (_, args) =>
         {
             if (args.ActionId != ImeAction.Search) return;
             args.Handled = true;
             Search();
         };
-        search.AddView(_query, Flexible());
-        search.AddView(Pill("搜索", Search, true), Dp(70), Dp(44));
+        search.AddView(_query, Flexible(42));
+        var searchBtn = Primary("搜索", Search);
+        search.AddView(searchBtn, Dp(72), Dp(42));
         _catalog.AddView(search, Fill, Wrap);
 
         var tools = Row();
         tools.SetPadding(0, Dp(10), 0, Dp(10));
-        _sourcePicker = Pill(_source.Name + "  ▾", PickSource);
-        _sourcePicker.SetMaxWidth(Dp(154));
-        tools.AddView(_sourcePicker, Wrap, Dp(40));
-        _count = Label("", 13, Muted);
-        _count.Gravity = GravityFlags.Center;
-        tools.AddView(_count, Flexible(40, 0));
-        _more = Pill("更多", () => _ = SearchAsync(true));
+        _sourcePicker = Outlined(_source.Name + " ▾", PickSource);
+        _sourcePicker.SetMaxWidth(Dp(170));
+        tools.AddView(_sourcePicker, Wrap, Dp(36));
+        var countHost = new FrameLayout(activity);
+        _count = PaperTheme.CountBadge(activity, "");
+        _count.Visibility = ViewStates.Invisible;
+        countHost.AddView(_count, new FrameLayout.LayoutParams(Wrap, Wrap, GravityFlags.Center));
+        tools.AddView(countHost, Flexible(36, 0));
+        _more = Outlined("加载更多", () => _ = SearchAsync(true));
         _more.Visibility = ViewStates.Gone;
-        tools.AddView(_more, Wrap, Dp(40));
+        tools.AddView(_more, Wrap, Dp(36));
         _catalog.AddView(tools, Fill, Wrap);
+        _catalog.AddView(PaperTheme.Hairline(activity, PaperTheme.HairlineOverlay),
+            new LayoutParams(Fill, Math.Max(1, Dp(1))) { BottomMargin = Dp(10) });
+
         _message = Notice(_catalog);
-        _grid = Grid(94, 14);
+        _grid = Grid(100, 16);
         _covers = new CoverAdapter(this);
         _grid.Adapter = _covers;
         _grid.ItemClick += (_, args) =>
@@ -246,6 +245,7 @@ internal sealed partial class OnlineBrowser : LinearLayout
         }
         var offset = _offset;
         _count.Text = "加载中…";
+        _count.Visibility = ViewStates.Visible;
         _more.Visibility = ViewStates.Gone;
         _message.Visibility = ViewStates.Gone;
         try
@@ -267,7 +267,7 @@ internal sealed partial class OnlineBrowser : LinearLayout
             _covers.NotifyDataSetChanged();
             if (!append) _grid.SetSelection(0);
             ShowCount();
-            _more.Text = "更多";
+            _more.Text = "加载更多";
             _more.Visibility = _hasMore ? ViewStates.Visible : ViewStates.Gone;
             if (_books.Count == 0) ShowNotice(_message, "没找到这部漫画，试试其他书名或切换漫画源。");
         }
@@ -281,7 +281,11 @@ internal sealed partial class OnlineBrowser : LinearLayout
         catch (Exception) when (token.IsCancellationRequested) { }
     }
 
-    private void ShowCount() => _count.Text = (_keyword.Length == 0 ? "热门" : "找到") + $" {_books.Count} 本";
+    private void ShowCount()
+    {
+        _count.Text = (_keyword.Length == 0 ? "热门" : "找到") + $" {_books.Count} 本";
+        _count.Visibility = ViewStates.Visible;
+    }
 
     public void Open(BookEntry entry, bool resume)
     {
@@ -290,30 +294,47 @@ internal sealed partial class OnlineBrowser : LinearLayout
         _refreshProgress = null;
         if (_detail is not null) RemoveView(_detail);
         _catalog.Visibility = ViewStates.Gone;
-        // Hidden search results share the reader's four background download slots.
+        // Hidden search results share the reader's background download slots.
         _coverRequest.Cancel();
+        if (OnlineBook.TryGetCachedCover(entry) is { } cachedCover)
+            ((MainActivity)_activity).ShowBackdrop(entry.Id, cachedCover);
+
         var detail = _detail = new LinearLayout(_activity) { Orientation = Orientation.Vertical };
         AddView(detail, Fill, Fill);
+
         var header = Row();
-        header.AddView(Pill("‹  返回", () => Back()), Wrap, Dp(42));
-        var title = Label(entry.Title, 16, Ink, true);
+        var backBtn = new ImageButton(_activity)
+        {
+            ContentDescription = "返回",
+            Background = PaperTheme.RippleSurface(_activity, PaperTheme.AppBackground, 8f, PaperTheme.StrongBorder)
+        };
+        backBtn.SetImageResource(Resource.Drawable.arrow_left);
+        backBtn.ImageTintList = ColorStateList.ValueOf(PaperTheme.PrimaryText);
+        backBtn.SetScaleType(ImageView.ScaleType.CenterInside);
+        backBtn.SetPadding(Dp(9), Dp(9), Dp(9), Dp(9));
+        backBtn.Click += (_, _) => Back();
+        header.AddView(backBtn, new LayoutParams(Dp(38), Dp(36)) { RightMargin = Dp(10) });
+
+        var title = Label(entry.Title, 16, PaperTheme.PrimaryText, true);
         title.SetMaxLines(2);
-        title.Gravity = GravityFlags.Center;
-        header.AddView(title, Flexible(52));
-        _compactAccount = Pill("账号与图源", ShowAccount);
-        header.AddView(_compactAccount, new LayoutParams(Wrap, Dp(42)) { RightMargin = Dp(8) });
+        title.Gravity = GravityFlags.CenterVertical;
+        header.AddView(title, Flexible(44));
+
+        _compactAccount = Outlined("账号与图源", ShowAccount);
+        header.AddView(_compactAccount, new LayoutParams(Wrap, Dp(36)) { RightMargin = Dp(6) });
         ((MainActivity)_activity).AdjustNavigation();
+
         var saved = _lookup(entry.Id) is not null;
-        var save = Pill(saved ? "已收藏" : "收藏", primary: true);
-        save.Enabled = !saved;
+        var save = Outlined(saved ? "已收藏" : "收藏");
+        StyleFavoriteButton(save, saved);
         save.Click += (_, _) =>
         {
             _favorite(_lookup(entry.Id) ?? entry);
-            save.Text = "已收藏";
-            save.Enabled = false;
+            StyleFavoriteButton(save, true);
         };
-        header.AddView(save, Wrap, Dp(42));
+        header.AddView(save, Wrap, Dp(36));
         detail.AddView(header, Fill, Wrap);
+
         var status = Notice(detail);
         var source = OnlineBook.Sources.FirstOrDefault(s => s.Id == entry.Source);
         if (source is null || string.IsNullOrEmpty(entry.ComicId))
@@ -325,12 +346,19 @@ internal sealed partial class OnlineBrowser : LinearLayout
         _ = LoadChaptersAsync(detail, source, entry, status, save, resume);
     }
 
+    private void StyleFavoriteButton(TextView button, bool saved)
+    {
+        button.Text = saved ? "已收藏" : "收藏";
+        button.Enabled = !saved;
+        button.Alpha = saved ? 0.52f : 1f;
+    }
+
     private async Task LoadChaptersAsync(LinearLayout detail, IComicSource source, BookEntry entry,
         TextView status, TextView save, bool resume)
     {
         CancelResumeSpeculation();
         var token = NextRequest();
-        ShowNotice(status, $"正在读取{source.Name}的目录…");
+        ShowNotice(status, $"正在读取 {source.Name} 的目录…");
         CancellationTokenSource? speculativeCts = null;
         try
         {
@@ -368,14 +396,15 @@ internal sealed partial class OnlineBrowser : LinearLayout
             var prefs = _activity.GetPreferences(FileCreationMode.Private)!;
             chapters.Descending = prefs.GetBoolean("descending", false);
             status.Visibility = ViewStates.Gone;
+
             var tools = Row();
-            tools.SetPadding(0, Dp(6), 0, Dp(12));
-            var grid = Grid(98, 8);
+            tools.SetPadding(0, Dp(10), 0, Dp(10));
+            var grid = Grid(100, 8);
             var adapter = new ChapterAdapter(this, chapters, source, entry.ComicId!);
             grid.Adapter = adapter;
-            var groupPicker = Pill("");
-            var order = Pill("正序");
-            var start = Pill("", primary: true);
+            var groupPicker = Outlined("");
+            var order = Outlined("正序");
+            var start = Primary("");
             groupPicker.Click += (_, _) => PickGroup();
             order.Click += (_, _) =>
             {
@@ -384,24 +413,21 @@ internal sealed partial class OnlineBrowser : LinearLayout
                 DisplayGroup();
             };
             start.Click += (_, _) => Read(chapters.Start);
-            tools.AddView(groupPicker, Flexible(42));
-            tools.AddView(order, new LayoutParams(Wrap, Dp(42)) { RightMargin = Dp(8) });
-            tools.AddView(start, Flexible(42, 0));
+            tools.AddView(groupPicker, Flexible(38));
+            tools.AddView(order, new LayoutParams(Wrap, Dp(38)) { RightMargin = Dp(8) });
+            tools.AddView(start, Flexible(38, 0));
             detail.AddView(tools, Fill, Wrap);
+
             var actions = Row();
-            var filter = new EditText(_activity) { Hint = "筛选章节", TextSize = 14, Background = Rounded(Mist, 14) };
-            filter.SetTextColor(Ink);
-            filter.SetHintTextColor(Muted);
-            filter.SetPadding(Dp(14), 0, Dp(8), 0);
-            filter.SetSingleLine();
+            var filter = PaperTheme.SearchInput(_activity, "筛选章节…");
             filter.TextChanged += (_, _) =>
             {
                 adapter.Filter = filter.Text?.Trim() ?? "";
                 DisplayGroup();
             };
             var main = (MainActivity)_activity;
-            actions.AddView(filter, Flexible(42));
-            actions.AddView(Pill("下载与管理", () =>
+            actions.AddView(filter, Flexible(40));
+            actions.AddView(Outlined("下载与管理", () =>
             {
                 var group = chapters.Group;
                 new AlertDialog.Builder(_activity).SetTitle("长按章节可单独下载")!
@@ -421,9 +447,11 @@ internal sealed partial class OnlineBrowser : LinearLayout
                             case 3: main.DownloadCenter(); break;
                         }
                     })!.Show();
-            }), Wrap, Dp(42));
+            }), Wrap, Dp(40));
             actions.SetPadding(0, 0, 0, Dp(10));
             detail.AddView(actions, Fill, Wrap);
+            detail.AddView(PaperTheme.Hairline(_activity, PaperTheme.HairlineOverlay),
+                new LayoutParams(Fill, Math.Max(1, Dp(1))) { BottomMargin = Dp(10) });
             detail.AddView(grid, Fill, Fill);
             grid.ItemClick += (_, args) => Read(adapter[args.Position]);
             grid.ItemLongClick += (_, args) =>
@@ -442,8 +470,7 @@ internal sealed partial class OnlineBrowser : LinearLayout
             {
                 // Only a successfully rendered page updates the shelf.
                 var saved = _lookup(entry.Id);
-                save.Text = saved is null ? "收藏" : "已收藏";
-                save.Enabled = saved is null;
+                StyleFavoriteButton(save, saved is not null);
                 chapters.Last = saved?.ChapterId is { } id
                     ? chapters.Groups.SelectMany(g => g).FirstOrDefault(ch => ch.Id == id) : null;
                 start.Text = chapters.Start == chapters.Last ? "继续阅读" : "开始阅读";
@@ -520,8 +547,10 @@ internal sealed partial class OnlineBrowser : LinearLayout
         {
             if (_resumeSpeculation == speculativeCts) CancelResumeSpeculation();
             ShowNotice(status, ErrorText(error));
-            detail.AddView(Pill("重新获取目录", () => Open(entry, resume)), Fill, Dp(44));
-            detail.AddView(Pill("查看离线下载", () => ((MainActivity)_activity).DownloadCenter(entry.Id)), Fill, Dp(44));
+            detail.AddView(Primary("重新获取目录", () => Open(entry, resume)),
+                new LayoutParams(Fill, Dp(42)) { BottomMargin = Dp(8) });
+            detail.AddView(Outlined("查看离线下载", () => ((MainActivity)_activity).DownloadCenter(entry.Id)),
+                new LayoutParams(Fill, Dp(42)));
         }
         catch (Exception) when (token.IsCancellationRequested)
         {
@@ -616,38 +645,32 @@ internal sealed partial class OnlineBrowser : LinearLayout
         return error is OperationCanceledException ? "连接超时，请重试或切换漫画源。" : message;
     }
 
-    private int Dp(int value) => (int)Math.Round(value * Resources!.DisplayMetrics!.Density);
+    private int Dp(int value) => PaperTheme.Dp(_activity, value);
 
-    private GradientDrawable Rounded(Color color, int radius)
+    private TextView Label(string text, float size, Color color, bool bold = false)
     {
-        var shape = new GradientDrawable();
-        shape.SetColor(color);
-        shape.SetCornerRadius(Dp(radius));
-        return shape;
-    }
-
-    private TextView Label(string text, int size, Color color, bool bold = false)
-    {
-        var label = new TextView(_activity) { Text = text, TextSize = size, Ellipsize = TextUtils.TruncateAt.End };
-        label.SetTextColor(color);
-        if (bold) label.SetTypeface(Typeface.Default, TypefaceStyle.Bold);
+        var label = PaperTheme.Label(_activity, text, size, color, bold);
+        label.Ellipsize = TextUtils.TruncateAt.End;
         return label;
     }
 
-    private TextView Pill(string text, Action? click = null, bool primary = false)
+    private TextView Primary(string text, Action? click = null)
     {
-        var button = Label(text, 14, primary ? Color.White : Rose, true);
-        button.SetSingleLine();
-        button.Gravity = GravityFlags.Center;
-        button.Background = Rounded(primary ? Rose : Blush, 16);
-        button.SetPadding(Dp(12), 0, Dp(12), 0);
-        if (click is not null) button.Click += (_, _) => click();
-        return button;
+        var btn = PaperTheme.PrimaryButton(_activity, text, click, sizeSp: 13f);
+        btn.SetPadding(Dp(12), 0, Dp(12), 0);
+        return btn;
+    }
+
+    private TextView Outlined(string text, Action? click = null, Color? textColor = null)
+    {
+        var btn = PaperTheme.OutlinedButton(_activity, text, click, sizeSp: 13f, textColor: textColor);
+        btn.SetPadding(Dp(12), 0, Dp(12), 0);
+        return btn;
     }
 
     private TextView Notice(LinearLayout container)
     {
-        var notice = Label("", 14, Muted);
+        var notice = Label("", 13, PaperTheme.SecondaryText);
         notice.SetPadding(Dp(8), Dp(12), Dp(8), Dp(12));
         notice.Gravity = GravityFlags.Center;
         notice.SetMaxLines(3);
@@ -669,7 +692,7 @@ internal sealed partial class OnlineBrowser : LinearLayout
         return row;
     }
 
-    private LayoutParams Flexible(int height = 44, int end = 8) =>
+    private LayoutParams Flexible(int height = 42, int end = 8) =>
         new(0, Dp(height), 1) { RightMargin = Dp(end) };
 
     private GridView Grid(int width, int gap)
@@ -677,9 +700,12 @@ internal sealed partial class OnlineBrowser : LinearLayout
         var grid = new GridView(_activity) { StretchMode = StretchMode.StretchColumnWidth };
         grid.SetNumColumns((int)StretchMode.AutoFit);
         grid.SetColumnWidth(Dp(width));
-        grid.SetHorizontalSpacing(Dp(10));
+        grid.SetHorizontalSpacing(Dp(12));
         grid.SetVerticalSpacing(Dp(gap));
         grid.VerticalScrollBarEnabled = false;
+        grid.SetClipToPadding(false);
+        grid.SetPadding(0, 0, 0, Dp(18));
+        grid.Selector = new ColorDrawable(Color.Transparent);
         return grid;
     }
 
@@ -718,10 +744,9 @@ internal sealed partial class OnlineBrowser : LinearLayout
             var label = convertView as TextView;
             if (label is null)
             {
-                label = owner.Label("", 13, Ink);
-                label.Background = owner.Rounded(Mist, 12);
-                label.SetHeight(owner.Dp(54));
-                label.SetPadding(owner.Dp(6), 0, owner.Dp(6), 0);
+                label = owner.Label("", 12.5f, PaperTheme.PrimaryText);
+                label.SetHeight(owner.Dp(48));
+                label.SetPadding(owner.Dp(8), 0, owner.Dp(8), 0);
                 label.Gravity = GravityFlags.Center;
                 label.SetMaxLines(2);
             }
@@ -730,8 +755,11 @@ internal sealed partial class OnlineBrowser : LinearLayout
             label.Text = _downloadComplete.TryGetValue(chapter.Id, out var complete)
                 ? (complete ? "✓ " : "↓ ") + chapter.Title
                 : chapter.Title;
-            label.SetTextColor(isLast ? Rose : Ink);
-            ((GradientDrawable)label.Background!).SetColor(isLast ? Blush : Mist);
+            label.SetTextColor(isLast ? Color.White : PaperTheme.PrimaryText);
+            label.SetTypeface(Typeface.Default, isLast ? TypefaceStyle.Bold : TypefaceStyle.Normal);
+            label.Background = isLast
+                ? PaperTheme.Shape(owner._activity, PaperTheme.Ink, 8f)
+                : PaperTheme.Shape(owner._activity, PaperTheme.CardFrosted, 8f, PaperTheme.StrongBorder);
             return label;
         }
     }
@@ -750,19 +778,20 @@ internal sealed partial class OnlineBrowser : LinearLayout
                 card = new LinearLayout(owner._activity) { Orientation = Orientation.Vertical };
                 var image = new CoverImage(owner._activity)
                 {
-                    Background = owner.Rounded(Mist, 12),
+                    Background = PaperTheme.Shape(owner._activity, PaperTheme.ControlHover, 6f),
                     ClipToOutline = true
                 };
                 image.SetScaleType(ImageView.ScaleType.CenterCrop);
                 card.AddView(image, Fill, Wrap);
-                var title = owner.Label("", 14, Ink, true);
+                var title = owner.Label("", 13, PaperTheme.Ink, true);
                 title.SetLines(2);
-                title.SetPadding(0, owner.Dp(6), 0, 0);
+                title.SetPadding(owner.Dp(1), owner.Dp(8), owner.Dp(1), 0);
                 card.AddView(title, Fill, Wrap);
             }
             var entry = this[position];
             ((TextView)card.GetChildAt(1)!).Text = entry.Title;
-            _ = ((CoverImage)card.GetChildAt(0)!).BindAsync(entry, owner._coverRequest.Token);
+            _ = ((CoverImage)card.GetChildAt(0)!).BindAsync(entry, owner._coverRequest.Token,
+                position == 0 ? bitmap => ((MainActivity)owner._activity).ShowBackdrop(entry.Id, bitmap) : null);
             return card;
         }
     }
@@ -772,7 +801,7 @@ internal sealed partial class OnlineBrowser : LinearLayout
         private string? _id;
         private CancellationTokenSource? _pending;
 
-        public async Task BindAsync(BookEntry entry, CancellationToken token)
+        public async Task BindAsync(BookEntry entry, CancellationToken token, Action<Bitmap>? onLoaded = null)
         {
             if (_id == entry.Id && (Drawable is not null || _pending is { IsCancellationRequested: false })) return;
             _pending?.Cancel();
@@ -781,6 +810,7 @@ internal sealed partial class OnlineBrowser : LinearLayout
             if (OnlineBook.TryGetCachedCover(entry) is { } cached)
             {
                 SetImageBitmap(cached);
+                onLoaded?.Invoke(cached);
                 return;
             }
             using var request = _pending = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -788,7 +818,11 @@ internal sealed partial class OnlineBrowser : LinearLayout
             var bitmap = await CoverAsync(entry, request.Token);
             if (_pending != request) return;
             _pending = null;
-            if (!request.IsCancellationRequested && bitmap is not null) SetImageBitmap(bitmap);
+            if (!request.IsCancellationRequested && bitmap is not null)
+            {
+                SetImageBitmap(bitmap);
+                onLoaded?.Invoke(bitmap);
+            }
         }
     }
 }

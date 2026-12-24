@@ -3,6 +3,7 @@ using Android.Graphics;
 using Android.Provider;
 using Android.Views;
 using Uri = Android.Net.Uri;
+using RowParams = Android.Widget.LinearLayout.LayoutParams;
 
 namespace Paperleap.Mobile;
 
@@ -23,42 +24,56 @@ public sealed partial class MainActivity
     {
         if (_updateDialog != null) return;
         var panel = Column();
-        panel.SetPadding(Dp(22), Dp(20), Dp(22), Dp(12));
-        panel.AddView(Label("安卓更新", 21, Ink, true), Fill, Wrap);
-        panel.AddView(Label($"当前版本  {CurrentVersion}", 13, Muted), Fill, Dp(32));
-        var title = Label("", 17, Rose, true);
-        title.SetPadding(0, Dp(12), 0, Dp(6));
+        panel.SetPadding(Dp(22), Dp(20), Dp(22), Dp(14));
+
+        var headingRow = Row();
+        headingRow.AddView(Label("安卓更新", 18, PaperTheme.PrimaryText, true), Wrap, Wrap);
+        var verBadge = PaperTheme.CountBadge(this, $"v{CurrentVersion}");
+        headingRow.AddView(verBadge, new RowParams(Wrap, Wrap) { LeftMargin = Dp(8) });
+        panel.AddView(headingRow, Fill, Wrap);
+
+        panel.AddView(PaperTheme.Hairline(this), new RowParams(Fill, Math.Max(1, Dp(1))) { TopMargin = Dp(14), BottomMargin = Dp(12) });
+
+        var title = Label("", 15.5f, PaperTheme.PrimaryText, true);
+        title.SetPadding(0, 0, 0, Dp(8));
         panel.AddView(title, Fill, Wrap);
-        var bar = new ProgressBar(this, null, Android.Resource.Attribute.ProgressBarStyleHorizontal) { Max = 100 };
-        panel.AddView(bar, Fill, Dp(16));
-        var detail = Label("", 14, Ink);
+
+        var bar = PaperTheme.SlimProgress(this);
+        bar.Max = 100;
+        panel.AddView(bar, new RowParams(Fill, Dp(4)) { BottomMargin = Dp(10) });
+
+        var detail = Label("", 13, PaperTheme.SecondaryText);
         detail.SetPadding(0, 0, 0, Dp(10));
         panel.AddView(detail, Fill, Wrap);
-        var auto = new CheckBox(this) { Text = "启动时自动检查更新", Checked = AutoCheckUpdates };
-        auto.SetTextColor(Muted);
+
+        var auto = new CheckBox(this) { Text = "启动时自动检查更新", Checked = AutoCheckUpdates, TextSize = 13 };
+        auto.SetTextColor(PaperTheme.SecondaryText);
         auto.CheckedChange += (_, _) => _preferences.Edit()!.PutBoolean("autoCheckUpdates", auto.Checked)!.Apply();
-        panel.AddView(auto, Fill, Dp(48));
+        panel.AddView(auto, Fill, Dp(44));
+
         var actions = Row();
-        var secondary = Button("", () =>
+        actions.SetPadding(0, Dp(8), 0, 0);
+        var secondary = OutlinedButton("", () =>
         {
             if (_updateRequest != null) _updateRequest.Cancel();
             else _updateDialog?.Dismiss();
-        }, Mist, Rose);
-        var primary = Button("", () =>
+        }, size: 13f);
+        var primary = PrimaryButton("", () =>
         {
             if (_updateRequest != null) _updateDialog?.Dismiss();
             else if (_updateReady) InstallUpdate();
             else if (_available is { CanDownload: true } release) DownloadUpdate(release);
             else CheckForUpdate();
-        }, Rose, Color.White);
-        actions.AddView(secondary, Weighted(Dp(46)));
-        actions.AddView(new Space(this), Dp(10), 1);
-        actions.AddView(primary, Weighted(Dp(46)));
-        panel.AddView(actions, Fill, Dp(60));
-        var link = Button("查看发布页", () => OpenRelease(AndroidRelease.Releases), Color.Transparent, Rose);
-        link.TextSize = 13;
-        panel.AddView(link, Fill, Dp(42));
-        var scroll = new ScrollView(this);
+        }, size: 13f);
+        actions.AddView(secondary, Weighted(Dp(40)));
+        actions.AddView(new Space(this), Dp(8), 1);
+        actions.AddView(primary, Weighted(Dp(40)));
+        panel.AddView(actions, Fill, Wrap);
+
+        var link = GhostButton("查看发布页 →", () => OpenRelease(AndroidRelease.Releases), size: 12.5f, color: PaperTheme.SecondaryText);
+        panel.AddView(link, new RowParams(Fill, Dp(38)) { TopMargin = Dp(6) });
+
+        var scroll = new ScrollView(this) { VerticalScrollBarEnabled = false };
         scroll.AddView(panel, Fill, Wrap);
         var dialog = _updateDialog = new AlertDialog.Builder(this).SetView(scroll)!.Create()!;
         dialog.DismissEvent += (_, _) =>
@@ -71,6 +86,7 @@ public sealed partial class MainActivity
             bar.Visibility = _updateRequest != null ? ViewStates.Visible : ViewStates.Gone;
             bar.Indeterminate = _available == null;
             bar.Progress = _updatePercent;
+            title.SetTextColor(_updateProblem != null && _updateRequest == null ? PaperTheme.Danger : PaperTheme.PrimaryText);
             (title.Text, detail.Text, secondary.Text, primary.Text) = UpdateLabels();
         };
         if (_updateRequest == null && _available == null) CheckForUpdate();
@@ -83,7 +99,7 @@ public sealed partial class MainActivity
         if (_updateRequest != null)
         {
             if (_available == null) return ("正在检查更新…", "正在连接 GitHub Releases。", "取消", "后台检查");
-            var title = _updatePercent == 100 ? "正在校验安装包…" : $"正在下载 {_available.Version}   {_updatePercent}%";
+            var title = _updatePercent == 100 ? "正在校验安装包…" : $"正在下载 {_available.Version} · {_updatePercent}%";
             return (title, "关闭面板后可以继续阅读。", "取消下载", "后台下载");
         }
         if (_updateProblem != null)
@@ -98,7 +114,7 @@ public sealed partial class MainActivity
         }
         string notes = _available.Notes;
         if (notes.Length > 320) notes = notes[..320] + "…";
-        string size = $"安装包  {_available.Bytes / 1048576d:F1} MB";
+        string size = $"安装包 {_available.Bytes / 1048576d:F1} MB";
         return ($"发现新版 {_available.Version}", notes.Length == 0 ? size : size + "\n\n" + notes, "稍后", "下载更新");
     }
 

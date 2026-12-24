@@ -1,12 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="PaperTheme" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">#FFF9F7</item>
-        <item name="android:colorAccent">#AD365B</item>
-        <item name="android:statusBarColor">#FFF9F7</item>
-        <item name="android:navigationBarColor">#FFF9F7</item>
+        <item name="android:windowBackground">#F8F8F8</item>
+        <item name="android:colorPrimary">#161616</item>
+        <item name="android:colorPrimaryDark">#FAFAFA</item>
+        <item name="android:colorAccent">#161616</item>
+        <item name="android:colorControlActivated">#161616</item>
+        <item name="android:colorControlHighlight">#1F000000</item>
+        <item name="android:statusBarColor">#FAFAFA</item>
+        <item name="android:navigationBarColor">#FFFFFF</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
-        <item name="android:fontFamily">sans</item>
+        <item name="android:alertDialogTheme">@style/PaperDialogTheme</item>
+        <item name="android:dialogTheme">@style/PaperDialogTheme</item>
+        <item name="android:fontFamily">sans-serif</item>
+    </style>
+
+    <style name="PaperDialogTheme" parent="android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#161616</item>
+        <item name="android:colorPrimary">#161616</item>
+        <item name="android:colorControlActivated">#161616</item>
+        <item name="android:textColorPrimary">#111111</item>
+        <item name="android:textColorSecondary">#6E6E6E</item>
+        <item name="android:windowBackground">@drawable/dialog_bg</item>
     </style>
 </resources>

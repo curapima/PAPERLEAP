@@ -12,16 +12,16 @@ internal sealed partial class ReaderView : FrameLayout
 {
     private const int Fill = ViewGroup.LayoutParams.MatchParent;
     private const int Wrap = ViewGroup.LayoutParams.WrapContent;
-    private static readonly Color Accent = Color.Rgb(255, 169, 188);
-    private static readonly Color Bar = Color.Argb(241, 30, 26, 37);
     private readonly ReaderSurface _surface;
     private readonly ReaderBuffer _buffer;
     private readonly Action<int> _onProgress;
     private readonly ReadingOrder? _order;
     private readonly ISharedPreferences _prefs;
     private readonly LinearLayout _top, _bottom;
-    private readonly TextView _mode, _direction, _cover, _fit, _counter, _status;
+    private readonly TextView _backBtn, _heading, _mode, _direction, _cover, _fit, _counter, _status;
+    private readonly TextView? _directoryBtn;
     private readonly SeekBar _seek;
+    private readonly View _optionsDivider;
     private readonly int _count;
     private CancellationTokenSource? _request;
     private int _page, _layout, _viewportWidth, _viewportHeight, _neighborPosted;
@@ -52,57 +52,62 @@ internal sealed partial class ReaderView : FrameLayout
         _fitWidth = _prefs.GetBoolean("fitWidth", false);
 
         KeepScreenOn = true;
-        SetBackgroundColor(Color.Rgb(13, 11, 17));
         _surface = new ReaderSurface(activity, ShowControls, Turn);
-        LoadOptions();
         // Both bars overlay the full reading viewport. Toggling them must never
         // resize the page or change the focus of a zoomed or scrolled spread.
         AddView(_surface, Fill, Fill);
 
-        _status = Label("", 14, Accent);
-        _status.Background = Rounded(Bar, 16);
-        _status.SetPadding(Dp(20), Dp(14), Dp(20), Dp(14));
+        _status = Label("", 13, Color.White);
+        _status.SetPadding(Dp(18), Dp(10), Dp(18), Dp(10));
         _status.Click += (_, _) => Show(_page);
         _status.Visibility = ViewStates.Gone;
         AddView(_status, new LayoutParams(Wrap, Wrap, GravityFlags.Center));
 
         _top = new LinearLayout(activity) { Clickable = true };
-        _top.SetBackgroundColor(Bar);
-        _top.SetPadding(Dp(4), Dp(4), Dp(8), Dp(4));
-        _top.AddView(Button("‹  返回", onBack), new LinearLayout.LayoutParams(Dp(74), Dp(48)));
-        var heading = Label(title, 16, Color.White);
-        heading.SetSingleLine(true);
-        heading.Ellipsize = TextUtils.TruncateAt.End;
-        heading.Gravity = GravityFlags.CenterVertical;
-        heading.SetPadding(Dp(8), 0, Dp(8), 0);
-        _top.AddView(heading, new LinearLayout.LayoutParams(0, Dp(48), 1));
+        _top.SetGravity(GravityFlags.CenterVertical);
+        _top.SetPadding(Dp(8), Dp(5), Dp(10), Dp(5));
+
+        _backBtn = BarButton("‹ 返回", onBack);
+        _backBtn.SetPadding(Dp(10), 0, Dp(10), 0);
+        _top.AddView(_backBtn, new LinearLayout.LayoutParams(Wrap, Dp(42)));
+
+        _heading = Label(title, 14.5f, Color.White, bold: true);
+        _heading.SetSingleLine(true);
+        _heading.Ellipsize = TextUtils.TruncateAt.End;
+        _heading.Gravity = GravityFlags.CenterVertical;
+        _heading.SetPadding(Dp(8), 0, Dp(8), 0);
+        _top.AddView(_heading, new LinearLayout.LayoutParams(0, Dp(42), 1));
+
         if (order != null)
-            _top.AddView(Button("目录", DirectoryDialog), new LinearLayout.LayoutParams(Dp(56), Dp(48)));
-        _settings = Button("设置", Settings);
-        _top.AddView(_settings, new LinearLayout.LayoutParams(Dp(60), Dp(48)));
+        {
+            _directoryBtn = BarButton("目录", DirectoryDialog);
+            _directoryBtn.SetPadding(Dp(12), 0, Dp(12), 0);
+            _top.AddView(_directoryBtn, new LinearLayout.LayoutParams(Wrap, Dp(40)) { RightMargin = Dp(4) });
+        }
+        _settings = BarButton("设置", Settings);
+        _settings.SetPadding(Dp(12), 0, Dp(12), 0);
+        _top.AddView(_settings, new LinearLayout.LayoutParams(Wrap, Dp(40)));
         AddView(_top, new LayoutParams(Fill, Wrap, GravityFlags.Top));
 
         _bottom = new LinearLayout(activity) { Orientation = Orientation.Vertical, Clickable = true };
-        _bottom.SetBackgroundColor(Bar);
-        _bottom.SetPadding(Dp(10), 0, Dp(10), Dp(8));
+        _bottom.SetPadding(Dp(12), Dp(4), Dp(12), Dp(6));
+
         var timeline = new LinearLayout(activity);
-        var pink = ColorStateList.ValueOf(Accent);
-        _counter = Label("", 14, Color.White);
+        timeline.SetGravity(GravityFlags.CenterVertical);
+        _counter = Label("", 12, Color.White, bold: true);
         _counter.SetSingleLine();
         _counter.ContentDescription = "输入页码";
         _counter.Focusable = true;
         _counter.Click += (_, _) => Jump();
-        _counter.SetMinWidth(Dp(74));
+        _counter.SetMinWidth(Dp(64));
+        _counter.SetPadding(Dp(10), Dp(5), Dp(10), Dp(5));
         UpdateCounter(_page);
-        _counter.SetPadding(Dp(4), 0, Dp(10), 0);
+
         _seek = new SeekBar(activity)
         {
             Max = Math.Max(0, _count - 1),
             Enabled = _count > 1,
-            ContentDescription = "跳转页码",
-            ThumbTintList = pink,
-            ProgressTintList = pink,
-            ProgressBackgroundTintList = ColorStateList.ValueOf(Color.Rgb(88, 76, 97))
+            ContentDescription = "跳转页码"
         };
         _seek.StartTrackingTouch += (_, _) => _seeking = true;
         _seek.ProgressChanged += (_, args) =>
@@ -116,30 +121,33 @@ internal sealed partial class ReaderView : FrameLayout
             _seeking = false;
             Show(_seek.Progress);
         };
-        timeline.AddView(_seek, new LinearLayout.LayoutParams(0, Dp(48), 1));
-        timeline.AddView(_counter, new LinearLayout.LayoutParams(Wrap, Dp(48)));
-        _bottom.AddView(timeline);
+        timeline.AddView(_seek, new LinearLayout.LayoutParams(0, Dp(42), 1) { RightMargin = Dp(8) });
+        timeline.AddView(_counter, new LinearLayout.LayoutParams(Wrap, Dp(32)));
+        _bottom.AddView(timeline, Fill, Wrap);
+
+        _optionsDivider = new View(activity);
+        _bottom.AddView(_optionsDivider, new LinearLayout.LayoutParams(Fill, Math.Max(1, Dp(1))) { TopMargin = Dp(2), BottomMargin = Dp(2) });
 
         var options = new LinearLayout(activity);
-        _mode = Button("", () =>
+        _mode = BarButton("", () =>
         {
             _layout = (_layout + 1) % 3;
             _prefs.Edit()!.PutInt("layout", _layout)!.Apply();
             RefreshLayout();
         });
-        _direction = Button("", () =>
+        _direction = BarButton("", () =>
         {
             _rtl = !_rtl;
             _prefs.Edit()!.PutBoolean("rtl", _rtl)!.Apply();
             RefreshLayout();
         });
-        _cover = Button("", () =>
+        _cover = BarButton("", () =>
         {
             _singleCover = !_singleCover;
             _prefs.Edit()!.PutBoolean("cover", _singleCover)!.Apply();
             RefreshLayout();
         });
-        _fit = Button("", () =>
+        _fit = BarButton("", () =>
         {
             _fitWidth = !_fitWidth;
             _prefs.Edit()!.PutBoolean("fitWidth", _fitWidth)!.Apply();
@@ -147,9 +155,11 @@ internal sealed partial class ReaderView : FrameLayout
             UpdateOptions();
         });
         foreach (var button in new[] { _mode, _direction, _cover, _fit })
-            options.AddView(button, new LinearLayout.LayoutParams(0, Dp(48), 1));
+            options.AddView(button, new LinearLayout.LayoutParams(0, Dp(42), 1));
         _bottom.AddView(options);
         AddView(_bottom, new LayoutParams(Fill, Wrap, GravityFlags.Bottom));
+
+        LoadOptions();
 
         // Kick off loading immediately when viewport size is already known instead of
         // waiting for the first Android measure/layout + Post() cycle.
@@ -160,31 +170,48 @@ internal sealed partial class ReaderView : FrameLayout
         }
     }
 
-    private int Dp(int value) => (int)Math.Round(value * Resources!.DisplayMetrics!.Density);
+    private int Dp(int value) => PaperTheme.Dp(Context!, value);
 
-    private GradientDrawable Rounded(Color color, int radius)
+    private TextView Label(string text, float size, Color color, bool bold = false)
     {
-        var shape = new GradientDrawable();
-        shape.SetCornerRadius(Dp(radius));
-        shape.SetColor(color);
-        return shape;
-    }
-
-    private TextView Label(string text, int size, Color color)
-    {
-        var label = new TextView(Context) { Text = text, TextSize = size, Gravity = GravityFlags.Center };
-        label.SetTextColor(color);
+        var label = PaperTheme.Label(Context!, text, size, color, bold);
+        label.Gravity = GravityFlags.Center;
         return label;
     }
 
-    private TextView Button(string text, Action click)
+    private TextView BarButton(string text, Action click)
     {
-        var label = Label(text, 14, Accent);
+        var label = Label(text, 13f, Color.White);
         label.Focusable = true;
-        label.Background = new RippleDrawable(ColorStateList.ValueOf(Color.Argb(50, 255, 169, 188))!,
-            null, Rounded(Color.White, 14));
+        label.SetSingleLine();
         label.Click += (_, _) => { if (!_closed) click(); };
         return label;
+    }
+
+    private void ApplyReaderTheme()
+    {
+        var palette = PaperTheme.ReaderPalettes[_theme];
+        SetBackgroundColor(palette.Canvas);
+
+        _top.Background = PaperTheme.BarBackground(Context!, palette.BarBackground, palette.BarBorder, bottomEdge: true);
+        _bottom.Background = PaperTheme.BarBackground(Context!, palette.BarBackground, palette.BarBorder, bottomEdge: false);
+        _optionsDivider.SetBackgroundColor(palette.BarBorder);
+
+        _heading.SetTextColor(palette.Primary);
+        foreach (var button in new[] { _backBtn, _directoryBtn, _settings, _mode, _direction, _cover, _fit })
+        {
+            if (button == null) continue;
+            button.SetTextColor(palette.Primary);
+            button.Background = PaperTheme.GhostRipple(Context!, 8f, palette.Ripple);
+        }
+
+        _counter.SetTextColor(palette.Primary);
+        _counter.Background = PaperTheme.RippleSurface(Context!, palette.PillBackground, 7f, palette.PillBorder, palette.Ripple);
+
+        PaperTheme.StyleSeekBar(Context!, _seek, palette.TrackBackground, palette.Accent, palette.ThumbFill, palette.Accent);
+
+        _status.SetTextColor(palette.ToastForeground);
+        _status.Background = PaperTheme.Shape(Context!, palette.ToastBackground, 18f, palette.BarBorder);
     }
 
     private void UpdateOptions()
@@ -195,7 +222,7 @@ internal sealed partial class ReaderView : FrameLayout
         _cover.Text = _singleCover ? "独立封面" : "合并封面";
         _fit.Text = _fitWidth ? "适宽" : "整页";
         _cover.Enabled = Mode == ReaderMode.DoublePage;
-        _cover.Alpha = _cover.Enabled ? 1f : 0.42f;
+        _cover.Alpha = _cover.Enabled ? 1f : 0.38f;
         _seek.LayoutDirection = _rtl ? LayoutDirection.Rtl : LayoutDirection.Ltr;
     }
 

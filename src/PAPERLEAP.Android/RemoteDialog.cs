@@ -33,7 +33,7 @@ internal sealed partial class OnlineBrowser
     {
         if (_closed) return;
         _source = source;
-        _sourcePicker.Text = source.Name + "  ▾";
+        _sourcePicker.Text = source.Name + " ▾";
         _activity.GetPreferences(FileCreationMode.Private)?.Edit()?.PutString("source", source.Id)?.Apply();
         Search();
     }
@@ -41,15 +41,33 @@ internal sealed partial class OnlineBrowser
     private void AddRemote()
     {
         var view = new LinearLayout(_activity) { Orientation = Orientation.Vertical };
-        view.SetPadding(Dp(20), Dp(8), Dp(20), Dp(8));
-        view.AddView(Label("仅添加可信的 PAPERLEAP v1 JSON 服务。搜索词、作品和章节编号会发送到这个接口。", 14, Muted));
-        var name = new EditText(_activity) { Hint = "图源名称", TextSize = 15 };
-        var address = new EditText(_activity) { Hint = "https://…", TextSize = 15 };
-        name.SetSingleLine();
-        address.SetSingleLine();
+        view.SetPadding(Dp(20), Dp(12), Dp(20), Dp(8));
+        var hint = Label("仅添加可信的 PAPERLEAP v1 JSON 服务。搜索词、作品和章节编号会发送到这个接口。", 12.5f, PaperTheme.SecondaryText);
+        hint.SetPadding(0, 0, 0, Dp(12));
+        view.AddView(hint);
+
+        var name = new EditText(_activity)
+        {
+            Hint = "图源名称",
+            TextSize = 14,
+            Background = PaperTheme.InputBackground(_activity, 8f)
+        };
+        var address = new EditText(_activity)
+        {
+            Hint = "https://…",
+            TextSize = 14,
+            Background = PaperTheme.InputBackground(_activity, 8f)
+        };
+        foreach (var field in new[] { name, address })
+        {
+            field.SetSingleLine();
+            field.SetTextColor(PaperTheme.PrimaryText);
+            field.SetHintTextColor(PaperTheme.MutedText);
+            field.SetPadding(Dp(12), 0, Dp(12), 0);
+        }
         address.InputType = InputTypes.ClassText | InputTypes.TextVariationUri;
-        view.AddView(name, Fill, Dp(56));
-        view.AddView(address, Fill, Dp(56));
+        view.AddView(name, new LayoutParams(Fill, Dp(42)) { BottomMargin = Dp(10) });
+        view.AddView(address, new LayoutParams(Fill, Dp(42)));
         var scroll = new ScrollView(_activity);
         scroll.AddView(view);
         var dialog = new AlertDialog.Builder(_activity).SetTitle("添加自定义图源")!.SetView(scroll)!

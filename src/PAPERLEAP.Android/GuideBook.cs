@@ -26,7 +26,7 @@ internal sealed class GuideBook : IBook
         using var canvas = new Canvas(bitmap);
         canvas.Scale(w / 800f, w / 800f);
         using var paint = new Paint(PaintFlags.AntiAlias);
-        canvas.DrawColor(Color.ParseColor("#FFF8EE"));
+        canvas.DrawColor(Color.ParseColor("#FAF9F6"));
         canvas.Save();
         canvas.ClipRect(32, 32, 768, 862);
         canvas.Translate(-650 + index * 50, 32);
@@ -34,18 +34,28 @@ internal sealed class GuideBook : IBook
         DrawScene(canvas, index);
         canvas.Restore();
 
+        // Crisp 1px print frame around the illustration.
+        paint.SetStyle(Paint.Style.Stroke);
+        paint.StrokeWidth = 2;
+        paint.Color = Color.ParseColor("#22000000");
+        canvas.DrawRect(32, 32, 768, 862, paint);
+        paint.SetStyle(Paint.Style.Fill);
+
         var page = Pages[index];
-        paint.Color = Color.ParseColor("#372644");
+        paint.Color = Color.ParseColor("#161616");
         paint.FakeBoldText = true;
-        paint.TextSize = 62;
-        canvas.DrawText(page.Title, 46, 968, paint);
+        paint.TextSize = 60;
+        canvas.DrawText(page.Title, 46, 964, paint);
+        paint.Color = Color.ParseColor("#6E6E6E");
         paint.TextSize = 22;
-        canvas.DrawText($"0{index + 1}    /    05", 635, 962, paint);
-        canvas.DrawRect(50, 1008, 750, 1011, paint);
-        paint.TextSize = 31;
+        canvas.DrawText($"0{index + 1}   /   05", 638, 958, paint);
+        paint.Color = Color.ParseColor("#161616");
+        canvas.DrawRect(46, 1004, 754, 1007, paint);
+        paint.Color = Color.ParseColor("#393939");
+        paint.TextSize = 30;
         paint.FakeBoldText = false;
-        canvas.DrawText(page.Line1, 48, 1080, paint);
-        canvas.DrawText(page.Line2, 48, 1136, paint);
+        canvas.DrawText(page.Line1, 46, 1076, paint);
+        canvas.DrawText(page.Line2, 46, 1132, paint);
         return Task.FromResult(bitmap);
     }
 
@@ -55,8 +65,8 @@ internal sealed class GuideBook : IBook
         using var p = new Paint(PaintFlags.AntiAlias);
         using var path = new Path();
         var random = new Random(47);
-        var sky = Color.ParseColor(new[] { "#F6BDB5", "#89CCE0", "#91A1DA", "#AC79A5", "#252454" }[page]);
-        var glow = Color.ParseColor(page == 4 ? "#EC94A2" : "#FFDEB2");
+        var sky = Color.ParseColor(new[] { "#D9CFC3", "#B9CDD8", "#B7C1D4", "#C9B9B5", "#2B3242" }[page]);
+        var glow = Color.ParseColor(page == 4 ? "#B58D86" : "#F3E4CC");
         using var gradient = new LinearGradient(0, 0, 0, 336, sky, glow, Shader.TileMode.Clamp!);
         p.SetShader(gradient);
         c.DrawRect(0, 0, 1000, 500, p);
@@ -71,7 +81,7 @@ internal sealed class GuideBook : IBook
             c.DrawPath(path, p);
         }
 
-        p.Color = Color.ParseColor("#FFF6D5");
+        p.Color = Color.ParseColor("#FAF6EA");
         for (int i = 0; i < 48; i++)
             c.DrawCircle(random.Next(1000), random.Next(255), random.Next(1, 4) * .6f, p);
         var sun = 685 - page * 28;
@@ -82,22 +92,22 @@ internal sealed class GuideBook : IBook
             var y = random.Next(50, 270);
             c.DrawOval(x, y, x + random.Next(20, 145), y + 3, p);
         }
-        var far = page == 4 ? "#77649E" : "#C58DA1";
+        var far = page == 4 ? "#59637A" : "#9E9B97";
         Polygon(far, 0,300, 340,293, 380,271, 480,301, 565,268, 670,316, 828,243, 1000,280, 1000,373, 0,373);
-        Polygon("#816D98", 0,328, 260,308, 370,322, 490,294, 624,345, 812,287, 964,231, 1000,235, 1000,370, 0,370);
-        p.Color = Color.ParseColor(page == 4 ? "#504D81" : "#9A99BE");
+        Polygon("#686C73", 0,328, 260,308, 370,322, 490,294, 624,345, 812,287, 964,231, 1000,235, 1000,370, 0,370);
+        p.Color = Color.ParseColor(page == 4 ? "#3E475B" : "#7E8A97");
         c.DrawRect(0, 338, 1000, 500, p);
         for (var i = 0; i < 155; i++)
         {
             int y = random.Next(340, 500), x = i % 2 == 0 ? random.Next(1000) : sun + random.Next(-66, 58);
-            p.Color = Color.ParseColor(Math.Abs(x - sun) < 65 ? "#FFDCBA" : "#AFC3D5");
+            p.Color = Color.ParseColor(Math.Abs(x - sun) < 65 ? "#F1DEC2" : "#B6C2CC");
             c.DrawRect(x, y, x + random.Next(4, 42), y + 2, p);
         }
-        const string ink = "#403859";
+        const string ink = "#222428";
         Polygon(ink, 0,379, 242,400, 410,364, 485,387, 569,411, 515,419, 450,433, 620,500, 0,500);
         Polygon(ink, 1000,287, 796,330, 731,366, 885,393, 1000,382);
-        Polygon("#FFEFCD", 775,348, 783,236, 805,236, 813,348);
-        Polygon("#B04762", 780,287, 782,258, 806,258, 808,287);
+        Polygon("#F5F2EB", 775,348, 783,236, 805,236, 813,348);
+        Polygon("#C95140", 780,287, 782,258, 806,258, 808,287);
         Polygon(ink, 770,238, 794,212, 818,238);
         p.Color = Color.ParseColor(ink);
         c.DrawRect(774, 255, 814, 260, p);
@@ -112,8 +122,8 @@ internal sealed class GuideBook : IBook
         c.Translate(565 + page * 20, 105 + page * 14);
         c.Rotate(-9);
         Polygon("#FFFFFF", -69,-13, 72,-27, -12,9);
-        Polygon("#9C5675", -12,9, 72,-27, -5,42);
-        Polygon("#FFF9EC", 0,16, 72,-27, 40,44);
+        Polygon("#6B6F76", -12,9, 72,-27, -5,42);
+        Polygon("#F4F3EE", 0,16, 72,-27, 40,44);
         c.Restore();
     }
 }

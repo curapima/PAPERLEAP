@@ -151,6 +151,17 @@ func TestOnlineViewShelfAndChapterReader(t *testing.T) {
 		t.Fatalf("online covers must use the original five-column layout at 1240 DIP: %+v %+v", first, fifth)
 	}
 	capture("browse")
+	// Preview a monochrome cover, then return to the original colour cover.
+	preview := func(target ui.Rect, name string) {
+		t.Helper()
+		before := v.local.backdrop.Peek()
+		tt.MoveTo(target.Center())
+		wait(func() bool { return v.local.backdrop.Peek() != before && v.local.backdrop.Peek() != nil })
+		capture(name)
+	}
+	preview(fifth, "monochrome")
+	preview(first, "colour")
+	tt.MoveTo(ui.Point{X: 300, Y: 70})
 	if !tt.HasText("源设置") {
 		t.Fatal(tt.Texts())
 	}

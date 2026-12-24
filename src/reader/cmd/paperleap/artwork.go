@@ -228,8 +228,7 @@ func (v *viewer) artwork(cover *image.RGBA, delay time.Duration) {
 	})
 }
 
-// The WPF print used fixed-point bilinear samples and two paper gradients.
-// The fourth channel of the cropped copy temporarily stores ink density.
+// Both layers sample the same crop, with pixel centres aligned at every DPI.
 type printSample struct{ start, end, weight int }
 
 func sampleAt(x float64, n, stride int) printSample {
@@ -237,13 +236,57 @@ func sampleAt(x float64, n, stride int) printSample {
 	first := int(x)
 	return printSample{first * stride, min(n-1, first+1) * stride, int((x - float64(first)) * 256)}
 }
+
 func interpolate(p []byte, y, x printSample, ch int) int {
 	a, b := x.start+ch, x.end+ch
 	upper := int(p[y.start+a])*(256-x.weight) + int(p[y.start+b])*x.weight
 	lower := int(p[y.end+a])*(256-x.weight) + int(p[y.end+b])*x.weight
 	return (upper*(256-y.weight) + lower*y.weight) >> 16
 }
-func paperFade(t, a, b float64) float64 { return 1 - (a+(b-a)*t)/255 }
+
+// The row already contains an 8-bit fractional weight from vertical sampling.
+func (x printSample) tintAt(row []int, ch int) int {
+	return (row[x.start+ch]*(256-x.weight) + row[x.end+ch]*x.weight) >> 16
+}
+
+const acrylicWhite = 250
+
+// Diffuse the cover colour over about 12 DIP inside the acrylic. Filtering a
+// thumbnail keeps the surface grooves sharp and avoids a window-sized blur pass.
+// The fourth byte controls transmission. Keep broad shadows light enough for
+// captions while letting saturated colours and fine dark details through.
+func acrylicTint(pixels []byte, w, h, step int) ([]byte, int, int) {
+	tw, th := (w+step-1)/step, (h+step-1)/step
+	tint := make([]byte, 0, 4*tw*th)
+	for y := 0; y < h; y += step {
+		bottom := min(y+step, h)
+		for x := 0; x < w; x += step {
+			right := min(x+step, w)
+			var r, g, b int
+			for j := y; j < bottom; j++ {
+				line := pixels[4*(j*w+x) : 4*(j*w+right)]
+				for len(line) >= 4 {
+					r += int(line[0])
+					g += int(line[1])
+					b += int(line[2])
+					line = line[4:]
+				}
+			}
+			n := (bottom - y) * (right - x)
+			// Ramp from 38% for black to full strength at half brightness.
+			transmission := min(255, 98+max(r, g, b)*157/(128*n))
+			tint = append(tint, byte(r/n), byte(g/n), byte(b/n), byte(transmission))
+		}
+	}
+	return tint, tw, th
+}
+
+// A stationary satin grain, shared by all channels and all covers.
+func acrylicGrain(x, y int) float64 {
+	n := uint32(x)*0x9e3779b1 + uint32(y)*0x85ebca77
+	n = (n ^ (n >> 16)) * 0x7feb352d
+	return float64(n>>24)/64 - 2
+}
 
 func vinyl(ctx context.Context, cover *image.RGBA, size vinylSize) *image.RGBA {
 	w, h := size.w, size.h
@@ -253,10 +296,11 @@ func vinyl(ctx context.Context, cover *image.RGBA, size vinylSize) *image.RGBA {
 	if sw < 1 || sh < 1 || w < 1 || h < 1 || ctx.Err() != nil {
 		return nil
 	}
+	origin := b.Min.Add(image.Pt((b.Dx()-sw)/2, (b.Dy()-sh)/5))
+	// The fourth channel holds the original cover's groove density.
 	scratch := make([]byte, sw*sh*4)
-	const paperTone = 248
 	for y := range sh {
-		pos := cover.PixOffset(b.Min.X+(b.Dx()-sw)/2, b.Min.Y+(b.Dy()-sh)/5+y)
+		pos := cover.PixOffset(origin.X, origin.Y+y)
 		for x := range sw {
 			src := cover.Pix[pos+4*x : pos+4*x+4]
 			dst := scratch[4*(y*sw+x):][:4]
@@ -264,7 +308,7 @@ func vinyl(ctx context.Context, cover *image.RGBA, size vinylSize) *image.RGBA {
 			luma := (77*int(src[0]) + 150*int(src[1]) + 29*int(src[2]) + 128) >> 8
 			dst[3] = byte(max(0, alpha-luma))
 			for ch := range 3 {
-				dst[ch] = byte(int(src[ch]) + (paperTone*(255-alpha)+127)/255)
+				dst[ch] = byte(int(src[ch]) + (acrylicWhite*(255-alpha)+127)/255)
 			}
 		}
 	}
@@ -274,42 +318,56 @@ func vinyl(ctx context.Context, cover *image.RGBA, size vinylSize) *image.RGBA {
 	cx, cy := float64(w)*.375, float64(h)*1.375
 	scale := max(1, size.scale)
 	pitch := 4.4 * scale
+	step := max(1, int(math.Round(12*ratio*scale)))
+	tint, tw, th := acrylicTint(scratch, sw, sh, step)
 	columns := make([]printSample, w)
+	tintColumns := make([]printSample, w)
 	fade := make([]float64, w)
 	for x := range w {
-		columns[x] = sampleAt(left+(float64(x)+.5)*ratio-.5, sw, 4)
+		u := left + (float64(x)+.5)*ratio
+		columns[x] = sampleAt(u-.5, sw, 4)
+		tintColumns[x] = sampleAt(u/float64(step)-.5, tw, 4)
 		t := (float64(x) + .5) / float64(w)
-		if t < .4 {
-			fade[x] = paperFade(t/.4, 146, 36)
-		} else {
-			fade[x] = paperFade((t-.4)/.6, 36, 8)
-		}
+		// Keep the left margin lighter under the navigation labels.
+		fade[x] = min(1, .55+t)
 	}
 	out := image.NewRGBA(image.Rect(0, 0, w, h))
 	var group sync.WaitGroup
 	workers := min(runtime.GOMAXPROCS(0), 12, max(1, w*h/131072))
 	for worker := range workers {
 		group.Go(func() {
+			// Interpolate vertically once per tint cell, not per output pixel.
+			tintLine := make([]int, tw*4)
 			for y := worker * h / workers; y < (worker+1)*h/workers; y++ {
 				if ctx.Err() != nil {
 					return
 				}
-				row := sampleAt(top+(float64(y)+.5)*ratio-.5, sh, 4*sw)
+				v := top + (float64(y)+.5)*ratio
+				row := sampleAt(v-.5, sh, 4*sw)
+				tintRow := sampleAt(v/float64(step)-.5, th, tw*4)
+				for i := range tintLine {
+					tintLine[i] = int(tint[tintRow.start+i])*(256-tintRow.weight) + int(tint[tintRow.end+i])*tintRow.weight
+				}
 				dy := float64(y) - cy
 				t := (float64(y) + .5) / float64(h)
-				var vertical float64
-				switch {
-				case t < .32:
-					vertical = paperFade(t/.32, 120, 18)
-				case t < .62:
-					vertical = paperFade((t-.32)/.3, 18, 134)
-				default:
-					vertical = paperFade((t-.62)/.38, 134, 92)
-				}
+				vertical := .68 + .32*min(1, t/.25)
+				reflection := (.15 + .24*t) * float64(w)
+				slope := 5 / float64(w)
 				line := out.Pix[y*out.Stride:][:w*4]
 				for x, col := range columns {
 					p := line[4*x:][:4]
-					p[0], p[1], p[2], p[3] = paperTone, paperTone, paperTone, 255
+					p[3] = 255
+					// A broad diagonal reflection through the milky backing.
+					d := (float64(x) - reflection) * slope
+					glow := max(0, 1-d*d)
+					base := acrylicWhite + acrylicGrain(x, y) + 2*glow
+					tc := tintColumns[x]
+					transmission := float64(tc.tintAt(tintLine, 3)) / 255
+					strength := vertical * fade[x] * (1 - .16*glow*glow) * transmission
+					for ch := range 3 {
+						diffuse := float64(tc.tintAt(tintLine, ch))
+						p[ch] = byte(base + (diffuse-base)*(.23*strength) + .5)
+					}
 					dx := float64(x) - cx
 					turns := math.Sqrt(dx*dx+dy*dy) / pitch
 					distance := math.Abs(turns-math.RoundToEven(turns)) * pitch
@@ -326,10 +384,11 @@ func vinyl(ctx context.Context, cover *image.RGBA, size vinylSize) *image.RGBA {
 					if coverage == 0 {
 						continue
 					}
+					opacity := coverage * .72 * strength
 					for ch := range 3 {
 						color := float64(interpolate(scratch, row, col, ch))
-						stroke := math.RoundToEven(paperTone + (color-paperTone)*coverage)
-						p[ch] = byte(math.RoundToEven(paperTone + (stroke-paperTone)*vertical*fade[x]))
+						back := float64(p[ch])
+						p[ch] = byte(back + (color-back)*opacity + .5)
 					}
 				}
 			}
